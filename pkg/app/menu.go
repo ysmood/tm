@@ -2,8 +2,6 @@ package app
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ysmood/tm/pkg/attach"
@@ -116,10 +115,8 @@ func (c *controller) CreateAndSpawn(ns, name string) (string, error) {
 		return "", err
 	}
 
-	id, err := newID()
-	if err != nil {
-		return "", err
-	}
+	// A random UUID, so ids never collide without having to check the store.
+	id := uuid.New().String()
 
 	cwd, _ := os.Getwd()
 
@@ -852,13 +849,4 @@ func RunAttach(id string) error {
 	_, _, err = attach.Run(p, id, attach.Options{Replay: true})
 
 	return err
-}
-
-func newID() (string, error) {
-	b := make([]byte, 6)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-
-	return hex.EncodeToString(b), nil
 }

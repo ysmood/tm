@@ -554,7 +554,7 @@ func TestModelClearHistoryCurrentSession(t *testing.T) {
 
 	var cleared []string
 
-	m := New(st, sessClearCtrl{sessCtrl: sessCtrl{id: curID, name: curName}, cleared: &cleared})
+	m := New(st, sessClearCtrl{id: curID, name: curName, cleared: &cleared})
 	m = send(typeStr(m, "ch"), keyEnterMsg)
 
 	g.Eq(m.pickFor, pickClearHistory)
