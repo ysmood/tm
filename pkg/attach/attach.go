@@ -524,6 +524,13 @@ func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
 			return streamEnd{}
 		case proto.MsgBye:
 			return streamEnd{bye: string(payload)}
+		case proto.MsgResync:
+			// This terminal fell behind and missed output; a paint of the session's
+			// screen follows. Reset the terminal the way a switch does, so the paint
+			// lands on a clean one, and let the paint decide the alt screen again.
+			_, _ = out.Write(SwitchReset)
+
+			r.resetAlt()
 		}
 	}
 }

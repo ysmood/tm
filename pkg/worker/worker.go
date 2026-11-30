@@ -1,8 +1,8 @@
 // Package worker implements a per-session background process: it owns the
 // session's shell in a pseudo-terminal, records scrollback, and serves the
 // connections its server opens over the session socket — a long-lived control
-// connection, attach streams, and one-shot requests. One session has at most one
-// attached client at a time; attaching again displaces the previous client.
+// connection, attach streams, and one-shot requests. Any number of clients may
+// be attached to a session at once.
 package worker
 
 import (
@@ -54,8 +54,13 @@ type Worker struct {
 	ln    net.Listener
 	lock  *os.File // held for the worker's lifetime; see lock.Hold
 
-	mu     sync.Mutex
-	client *proto.Conn // currently attached client, or nil
+	mu sync.Mutex
+	// clients is every attached client (see clients.go). sizer is the most
+	// recently active one, whose terminal size the session has, and lastInput
+	// the one that typed last, which a switch request goes to.
+	clients   map[*client]struct{}
+	sizer     *client
+	lastInput *client
 	// control is the server's control connection, or nil (see control.go);
 	// serverLost is what to do when it is lost, and shuttingDown stops a new one
 	// from being taken while the session ends.
@@ -131,15 +136,16 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	}
 
 	w := &Worker{
-		paths: p,
-		sess:  sess,
-		pty:   tp,
-		sb:    sb,
-		ln:    ln,
-		lock:  lk,
-		cols:  defaultCols,
-		rows:  defaultRows,
-		done:  make(chan struct{}),
+		paths:   p,
+		sess:    sess,
+		pty:     tp,
+		sb:      sb,
+		ln:      ln,
+		lock:    lk,
+		clients: map[*client]struct{}{},
+		cols:    defaultCols,
+		rows:    defaultRows,
+		done:    make(chan struct{}),
 	}
 	go w.acceptLoop()
 	go w.ptyLoop()
@@ -179,11 +185,11 @@ func (w *Worker) Close() error {
 	return nil
 }
 
-// ptyLoop pumps PTY output to scrollback and the attached client until the
-// shell exits. Each chunk reaches the screen and the client under one hold of
-// w.mu, so an attach (which paints the screen under w.mu) sees every chunk
-// either already on the screen it paints or still to come as live output —
-// never both, which would apply a relative cursor move twice.
+// ptyLoop pumps PTY output to scrollback and every attached client until the
+// shell exits. Each chunk reaches the screen and the clients' queues under one
+// hold of w.mu, so an attach or a resync (which paint the screen under w.mu)
+// sees every chunk either already on the screen it paints or still to come as
+// live output — never both, which would apply a relative cursor move twice.
 func (w *Worker) ptyLoop() {
 	buf := make([]byte, readBufSize)
 
@@ -195,11 +201,12 @@ func (w *Worker) ptyLoop() {
 			w.mu.Lock()
 			w.sb.Write(chunk)
 
-			if w.client != nil {
-				werr := w.client.Write(proto.MsgOutput, chunk)
-				if werr != nil {
-					_ = w.client.Close()
-					w.client = nil
+			if len(w.clients) > 0 {
+				// One copy, shared by every client's queue: buf is reused.
+				out := append([]byte(nil), chunk...)
+
+				for cl := range w.clients {
+					cl.output(out)
 				}
 			}
 			w.mu.Unlock()
@@ -258,15 +265,13 @@ func (w *Worker) handleConn(nc net.Conn) {
 	// each notices when the other is gone.
 	c.KeepAlive(proto.PingEvery, proto.PingTimeout)
 
-	if !w.register(c, att) {
-		return
-	}
+	cl := w.register(c, att)
 
-	w.serveInput(c)
+	w.serveInput(cl)
 
 	w.mu.Lock()
-	if w.client == c {
-		w.client = nil
+	if _, ok := w.clients[cl]; ok {
+		w.dropClient(cl)
 	}
 	w.mu.Unlock()
 }
@@ -307,55 +312,50 @@ func (w *Worker) serveRequest(c *proto.Conn, mt proto.MsgType, payload []byte) {
 	}
 }
 
-// forwardSwitch relays a switch request to the currently attached client (the
-// relay), telling it to re-attach to another session. It is best-effort: with no
-// client attached there is nothing to hand over.
+// forwardSwitch relays a switch request to the attached client whose user asked
+// for it (see switchTarget), telling it to re-attach to another session. The
+// others stay. It is best-effort: with no client attached there is nothing to
+// hand over.
 func (w *Worker) forwardSwitch(payload []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.client != nil {
-		_ = w.client.Write(proto.MsgSwitchTo, payload)
+	if cl := w.switchTarget(); cl != nil {
+		cl.send(proto.MsgSwitchTo, payload)
 	}
 }
 
-// register makes c the active client (displacing any previous one) and replays
-// the session's screen under the lock, so live output can't interleave ahead of
-// it — including the repaint a resize provokes from a
-// running full-screen app, which is why the resize also happens under the
-// lock. It returns false if the client went away during the replay.
-func (w *Worker) register(c *proto.Conn, att proto.Attach) bool {
+// register adds c as a client and queues the replay of the session's screen
+// for it under the lock, so live output can't land ahead of it — including the
+// repaint a resize provokes from a running full-screen app, which is why the
+// resize also happens under the lock. Attaching makes the client the most
+// recently active one, so the session takes its size; the clients already
+// attached stay.
+func (w *Worker) register(c *proto.Conn, att proto.Attach) *client {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	resized := w.resizeTo(int(att.Cols), int(att.Rows))
-
-	if w.client != nil {
-		_ = w.client.Close()
-	}
-
-	w.client = c
+	cl := w.addClient(c, int(att.Cols), int(att.Rows))
+	resized := w.activate(cl)
 
 	// Resuming a session whose screen is still up replays nothing; the menu may
 	// just have closed over it, though, so the repaint decision below applies
 	// either way.
-	if att.Replay && !sendFrames(c, w.replayStream(int(att.Rows))) {
-		w.client = nil
-
-		return false
+	if att.Replay {
+		cl.sendOutput(w.replayStream(int(att.Rows)))
 	}
 
 	// The session is inside a full-screen app. The replay painted its screen as
 	// the shadow terminal last saw it, but only the app itself can rebuild it
 	// faithfully — and a closing menu may have left a hole in it. A size change
 	// above already made it repaint; an attach at the same size delivered no
-	// SIGWINCH, so nudge one out of it. The mutex order guarantees the repaint
+	// SIGWINCH, so nudge one out of it. The queue order guarantees the repaint
 	// reaches the client after the replay.
 	if w.sb.Alt() && !resized {
 		go w.nudgeRepaint(w.cols, w.rows)
 	}
 
-	return true
+	return cl
 }
 
 // resizeTo applies an attach's terminal size to the session when it is valid and
@@ -454,24 +454,6 @@ func (w *Worker) nudgeRepaint(cols, rows int) {
 	w.setSize(cols, rows, nudgeCols, nudgeRows)
 }
 
-// clientResize applies a resize sent by the attached client and records it in
-// the size mirror, so attach-time comparisons and a nudge in flight see the
-// PTY's real size.
-func (w *Worker) clientResize(cols, rows int) {
-	if cols <= 0 || rows <= 0 {
-		return
-	}
-
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if cols == w.cols && rows == w.rows {
-		return
-	}
-
-	w.applySize(cols, rows)
-}
-
 // setSize resizes the PTY to cols×rows provided its size is still
 // fromCols×fromRows, reporting whether it did. The guard keeps a stale nudge
 // step from stomping a real resize that landed in between. It is the nudge's
@@ -499,20 +481,33 @@ func crlf(p []byte) []byte {
 	return bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
 }
 
-// serveInput processes client frames until detach, a read error, or EOF.
-func (w *Worker) serveInput(c *proto.Conn) {
+// serveInput processes a client's frames until it detaches, its stream fails,
+// or EOF. Typing or resizing makes it the most recently active client, whose
+// size the session takes.
+func (w *Worker) serveInput(cl *client) {
 	for {
-		mt, payload, err := c.Read()
+		mt, payload, err := cl.conn.Read()
 		if err != nil {
 			return
 		}
 
 		switch mt {
 		case proto.MsgInput:
+			w.mu.Lock()
+			w.lastInput = cl
+
+			if w.sizer != cl {
+				w.activate(cl)
+			}
+			w.mu.Unlock()
+
 			_, _ = w.pty.Write(payload)
 		case proto.MsgResize:
 			if r, derr := proto.DecodeResize(payload); derr == nil {
-				w.clientResize(int(r.Cols), int(r.Rows))
+				w.mu.Lock()
+				cl.cols, cl.rows = int(r.Cols), int(r.Rows)
+				w.activate(cl)
+				w.mu.Unlock()
 			}
 		case proto.MsgDetach:
 			return
@@ -520,19 +515,15 @@ func (w *Worker) serveInput(c *proto.Conn) {
 	}
 }
 
-// shutdown runs exactly once: tells the attached client the session is over,
+// shutdown runs exactly once: tells the attached clients the session is over,
 // closes resources, removes the session's files, and unblocks Wait.
 func (w *Worker) shutdown() {
 	w.once.Do(func() {
 		w.mu.Lock()
 		w.shuttingDown = true
-
-		if w.client != nil {
-			_ = w.client.Write(proto.MsgExit, nil)
-			_ = w.client.Close()
-			w.client = nil
-		}
 		w.mu.Unlock()
+
+		w.exitClients()
 
 		_ = w.ln.Close()
 		_ = w.pty.Close()

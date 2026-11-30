@@ -171,6 +171,13 @@ you land back in its UI rather than on a broken mix of history and stale paint.
 
 If you are already in a session, it will switch to the new session instead of nesting sessions.
 
+Any number of terminals can be attached to the same session at once — from other windows, or other
+machines. They all show the same shell, and whatever any of them types goes to it. The session takes
+the size of the terminal that was active last (typing, attaching or resizing), so a full-screen app
+redraws for it; the others see its layout until they type. A terminal that can't keep up with a
+chatty session — a slow link, say — skips ahead to a fresh paint of the screen instead of slowing the
+others down; what it skipped is still in the session's history.
+
 ### Open the menu from inside a session
 
 While you are inside a session, press `Ctrl-\` to pop up the tm menu without
