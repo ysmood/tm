@@ -1,12 +1,18 @@
-// Package proto defines the wire protocol between an attach client (the relay)
-// and a session worker: length-prefixed, typed frames over a stream connection.
+// Package proto is the contract between tm's processes: length-prefixed, typed
+// frames over any stream connection, the messages they carry, and the protocol
+// numbers both ends check. The same framing carries every stream — a client's
+// rpc, attach and history streams to its server, and the server's connections
+// to its session workers.
 package proto
 
 import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // MaxPayload caps a single frame's payload as a safety guard against corrupt
@@ -55,22 +61,59 @@ const (
 	// into its log yet. The sender does not attach; the worker replies with
 	// Output frames and closes the connection, so the sender reads until EOF.
 	MsgScreen
+	// MsgHello opens every stream to a server, and the server's control
+	// connection to a worker. Payload is a Hello.
+	MsgHello
+	// MsgWelcome is the reply to a Hello the other end accepts. Payload is a
+	// Welcome.
+	MsgWelcome
+	// MsgError reports that a request on the stream failed; the sender closes
+	// the stream after it. Payload is the message text.
+	MsgError
+	// MsgOK acknowledges that a stream's opening request (an attach, a history)
+	// was accepted, so what follows is its content. No payload.
+	MsgOK
+	// MsgPing keeps an idle stream alive (see Conn.KeepAlive). No payload.
+	MsgPing
+	// MsgBye is sent just before a stream is closed on purpose. Payload is the
+	// reason, one of the Bye* constants. A stream that ends without a Bye or an
+	// Exit was lost: its peer crashed or the network dropped.
+	MsgBye
+	// MsgRequest is an rpc call. Payload is a JSON Request.
+	MsgRequest
+	// MsgReply answers an rpc call. Payload is a JSON Reply.
+	MsgReply
+	// MsgEvent is pushed on an rpc stream that subscribed. Payload is a JSON
+	// Event.
+	MsgEvent
+	// MsgHistory opens a history stream: the session's log, then what its screen
+	// shows, as Output frames, then the stream closes. Payload is a Ref.
+	MsgHistory
+	// MsgResync tells an attached client its output fell behind and was dropped:
+	// it resets its terminal, and a paint of the session's screen follows. No
+	// payload.
+	MsgResync
 )
 
-// Attach is the payload of a MsgAttach frame. Replay asks the worker to redraw
-// the session's screen — a screenful of history above it, sized by Rows —
-// before the live stream: what an attach or a switch wants, so the session's
-// screen is there to look at. Resuming a session the terminal is still showing (esc out of the menu
-// opened over it) clears it, since that screen never went away.
+// Attach is the payload of a MsgAttach frame: the session to attach to (its
+// namespace and id) and the client's terminal size. Replay asks the worker to
+// redraw the session's screen — a screenful of history above it, sized by Rows
+// — before the live stream: what an attach or a switch wants, so the session's
+// screen is there to look at. Resuming a session the terminal is still showing
+// (esc out of the menu opened over it) clears it, since that screen never went
+// away.
 type Attach struct {
+	NS     string
+	ID     string
 	Replay bool
 	Cols   uint16
 	Rows   uint16
 }
 
-// Encode serializes the Attach payload.
+// Encode serializes the Attach payload: the flags and size first, at fixed
+// offsets, then the namespace and id, each length-prefixed.
 func (a Attach) Encode() []byte {
-	b := make([]byte, 5)
+	b := make([]byte, 5, 9+len(a.NS)+len(a.ID))
 	if a.Replay {
 		b[0] = 1
 	}
@@ -78,20 +121,32 @@ func (a Attach) Encode() []byte {
 	binary.BigEndian.PutUint16(b[1:], a.Cols)
 	binary.BigEndian.PutUint16(b[3:], a.Rows)
 
-	return b
+	return Ref{NS: a.NS, ID: a.ID}.append(b)
 }
 
-// DecodeAttach parses an Attach payload.
+// DecodeAttach parses an Attach payload. The namespace and id may be left off,
+// for an attach sent straight to a worker, which serves only its own session.
 func DecodeAttach(p []byte) (Attach, error) {
 	if len(p) < 5 {
 		return Attach{}, fmt.Errorf("proto: short attach payload: %d", len(p))
 	}
 
-	return Attach{
+	a := Attach{
 		Replay: p[0] != 0,
 		Cols:   binary.BigEndian.Uint16(p[1:]),
 		Rows:   binary.BigEndian.Uint16(p[3:]),
-	}, nil
+	}
+
+	if len(p) > 5 {
+		ref, err := DecodeRef(p[5:])
+		if err != nil {
+			return Attach{}, err
+		}
+
+		a.NS, a.ID = ref.NS, ref.ID
+	}
+
+	return a, nil
 }
 
 // Resize is the payload of a MsgResize frame.
@@ -126,22 +181,16 @@ func DecodeResize(p []byte) (Resize, error) {
 // notice). The relay always replays the target's last window, so there is
 // nothing to say about history.
 type SwitchTarget struct {
-	NS   string
-	ID   string
-	Name string
+	NS   string `json:"ns"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Encode serializes the SwitchTarget payload: the namespace and the id, each
-// length-prefixed, then the name bytes, which take whatever is left (so the
-// name may be empty).
+// length-prefixed (as a Ref), then the name bytes, which take whatever is left
+// (so the name may be empty).
 func (s SwitchTarget) Encode() []byte {
-	b := make([]byte, 0, 4+len(s.NS)+len(s.ID)+len(s.Name))
-	b = binary.BigEndian.AppendUint16(b, uint16(len(s.NS)))
-	b = append(b, s.NS...)
-	b = binary.BigEndian.AppendUint16(b, uint16(len(s.ID)))
-	b = append(b, s.ID...)
-
-	return append(b, s.Name...)
+	return append(Ref{NS: s.NS, ID: s.ID}.Encode(), s.Name...)
 }
 
 // DecodeSwitchTarget parses a SwitchTarget payload.
@@ -227,21 +276,138 @@ func readFrame(r io.Reader) (MsgType, []byte, error) {
 type Conn struct {
 	rw io.ReadWriteCloser
 	mu sync.Mutex
+
+	// lastRead and lastWrite are when a frame last arrived and was sent, in
+	// UnixNano, for KeepAlive.
+	lastRead  atomic.Int64
+	lastWrite atomic.Int64
+	// keepalive is set once KeepAlive runs: Read then swallows Ping frames.
+	keepalive atomic.Bool
+	// pinging is set while a Ping write is in flight.
+	pinging atomic.Bool
+
+	closeOnce sync.Once
+	closed    chan struct{}
 }
 
 // NewConn wraps a stream connection.
-func NewConn(rw io.ReadWriteCloser) *Conn { return &Conn{rw: rw} }
+func NewConn(rw io.ReadWriteCloser) *Conn {
+	c := &Conn{rw: rw, closed: make(chan struct{})}
+	now := time.Now().UnixNano()
+	c.lastRead.Store(now)
+	c.lastWrite.Store(now)
+
+	return c
+}
 
 // Write sends one frame.
 func (c *Conn) Write(t MsgType, payload []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return writeFrame(c.rw, t, payload)
+	err := writeFrame(c.rw, t, payload)
+	if err == nil {
+		c.lastWrite.Store(time.Now().UnixNano())
+	}
+
+	return err
 }
 
-// Read receives one frame.
-func (c *Conn) Read() (MsgType, []byte, error) { return readFrame(c.rw) }
+// WriteString sends one frame whose payload is s.
+func (c *Conn) WriteString(t MsgType, s string) error { return c.Write(t, []byte(s)) }
 
-// Close closes the underlying connection.
-func (c *Conn) Close() error { return c.rw.Close() }
+// Read receives one frame. Once KeepAlive runs, Ping frames are consumed here
+// rather than returned.
+func (c *Conn) Read() (MsgType, []byte, error) {
+	for {
+		t, p, err := readFrame(c.rw)
+		if err != nil {
+			return t, p, err
+		}
+
+		c.lastRead.Store(time.Now().UnixNano())
+
+		if t == MsgPing && c.keepalive.Load() {
+			continue
+		}
+
+		return t, p, nil
+	}
+}
+
+// Close closes the underlying connection. It is safe to call more than once.
+func (c *Conn) Close() error {
+	err := net.ErrClosed
+
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		err = c.rw.Close()
+	})
+
+	return err
+}
+
+// Closed is closed once Close has been called.
+func (c *Conn) Closed() <-chan struct{} { return c.closed }
+
+// SetReadDeadline sets the underlying connection's read deadline, when it has
+// one, reporting whether it did.
+func (c *Conn) SetReadDeadline(t time.Time) bool {
+	d, ok := c.rw.(interface{ SetReadDeadline(t time.Time) error })
+	if !ok {
+		return false
+	}
+
+	return d.SetReadDeadline(t) == nil
+}
+
+// Keepalive timing for streams that cross a network (see Conn.KeepAlive).
+const (
+	// PingEvery is how long an end may go without sending before it sends a Ping.
+	PingEvery = 10 * time.Second
+	// PingTimeout is how long an end waits without receiving anything before it
+	// takes its peer for dead and closes the stream.
+	PingTimeout = 30 * time.Second
+)
+
+// KeepAlive keeps the stream alive from this end and notices when the peer is
+// gone: it sends a Ping whenever nothing has been sent for every, and closes the
+// connection once nothing has arrived for timeout. A peer that crashed or was cut
+// off leaves the stream stalled rather than closed, and nothing else would tell.
+// Ping frames from the peer are consumed by Read from then on. It runs until
+// the connection is closed.
+func (c *Conn) KeepAlive(every, timeout time.Duration) {
+	if !c.keepalive.CompareAndSwap(false, true) {
+		return
+	}
+
+	tick := min(every, timeout) / 4
+
+	go func() {
+		t := time.NewTicker(tick)
+		defer t.Stop()
+
+		for {
+			select {
+			case <-c.closed:
+				return
+			case now := <-t.C:
+				if now.Sub(time.Unix(0, c.lastRead.Load())) > timeout {
+					_ = c.Close()
+
+					return
+				}
+
+				// The ping goes out on its own goroutine: a peer that stopped reading
+				// leaves the write blocked once the buffers fill, and the watchdog must
+				// still be here to time the stream out (which unblocks the write).
+				if now.Sub(time.Unix(0, c.lastWrite.Load())) >= every && c.pinging.CompareAndSwap(false, true) {
+					go func() {
+						_ = c.Write(MsgPing, nil)
+						c.pinging.Store(false)
+					}()
+				}
+			}
+		}
+	}()
+}

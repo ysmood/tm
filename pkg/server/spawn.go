@@ -4,40 +4,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/launch"
 	"github.com/ysmood/tm/pkg/store"
 )
 
 // readyTimeout bounds how long a spawner waits for a worker to start serving.
 const readyTimeout = 10 * time.Second
-
-// workerEnv is the environment a spawned worker runs with: base (the creating
-// client's environment, or this process's own when that is nil), with the
-// storage locations pinned to p (see config.EnvHome, config.EnvRuntime). The
-// worker resolves its paths from the environment, so it is told where this store
-// lives rather than left to inherit whatever the spawner happened to have — a
-// spawner whose p differs from its own environment (the tests, so they can run
-// in parallel) would otherwise start a worker looking in the wrong place.
-func workerEnv(p config.Paths, base []string) []string {
-	if base == nil {
-		base = os.Environ()
-	}
-
-	out := make([]string, 0, len(base)+2)
-
-	for _, kv := range base {
-		if strings.HasPrefix(kv, config.EnvHome+"=") || strings.HasPrefix(kv, config.EnvRuntime+"=") {
-			continue
-		}
-
-		out = append(out, kv)
-	}
-
-	return append(out, config.EnvHome+"="+p.Home, config.EnvRuntime+"="+p.Runtime)
-}
 
 // Spawn launches a detached worker for sess by re-executing exe — tm's own binary
 // — and returns once that worker is serving (or an error if it fails to start).
@@ -68,7 +43,7 @@ func Spawn(exe string, p config.Paths, sess store.Session, env []string) error {
 
 	cmd := exec.Command(exe, "__worker", "--id", sess.ID)
 
-	cmd.Env = workerEnv(p, env)
+	cmd.Env = launch.Env(p, env)
 
 	if dirExists(sess.Cwd) {
 		cmd.Dir = sess.Cwd
@@ -77,7 +52,7 @@ func Spawn(exe string, p config.Paths, sess store.Session, env []string) error {
 	cmd.Stdin = nil
 	cmd.Stdout = logf
 	cmd.Stderr = logf
-	configureWorkerSysProc(cmd) // detach from the controlling terminal
+	launch.Detach(cmd) // detach from the controlling terminal
 
 	if err := cmd.Start(); err != nil {
 		return err

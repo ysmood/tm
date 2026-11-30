@@ -1,7 +1,8 @@
 // Package worker implements a per-session background process: it owns the
-// session's shell in a pseudo-terminal, records scrollback, and serves attach
-// connections over the session socket. One session has at most one attached
-// client at a time; attaching again displaces the previous client.
+// session's shell in a pseudo-terminal, records scrollback, and serves the
+// connections its server opens over the session socket — a long-lived control
+// connection, attach streams, and one-shot requests. One session has at most one
+// attached client at a time; attaching again displaces the previous client.
 package worker
 
 import (
@@ -55,6 +56,12 @@ type Worker struct {
 
 	mu     sync.Mutex
 	client *proto.Conn // currently attached client, or nil
+	// control is the server's control connection, or nil (see control.go);
+	// serverLost is what to do when it is lost, and shuttingDown stops a new one
+	// from being taken while the session ends.
+	control      *control
+	serverLost   func()
+	shuttingDown bool
 	// cleared records that the session's history was wiped (MsgClear), so an
 	// attach that finds nothing to replay can say why instead of showing a blank
 	// screen (see clearedHint). Never reset: it only matters while the scrollback
@@ -89,12 +96,8 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	// Taken before anything else, and before the caller records this process's
 	// PID: a session with a recorded PID and a free lock is then known dead (see
 	// lock.Probe), with no window where a live worker looks otherwise.
-	lk, err := lock.Hold(p.LockFile(sess.ID))
+	lk, err := holdLock(p, sess.ID)
 	if err != nil {
-		if errors.Is(err, lock.ErrHeld) {
-			return nil, errors.New("another worker already runs this session")
-		}
-
 		return nil, err
 	}
 
@@ -142,6 +145,17 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	go w.ptyLoop()
 
 	return w, nil
+}
+
+// holdLock takes session id's worker lock, which this worker keeps until it
+// exits.
+func holdLock(p config.Paths, id string) (*os.File, error) {
+	lk, err := lock.Hold(p.LockFile(id))
+	if errors.Is(err, lock.ErrHeld) {
+		return nil, errors.New("another worker already runs this session")
+	}
+
+	return lk, err
 }
 
 // Wait blocks until the shell exits and cleanup has run.
@@ -220,53 +234,17 @@ func (w *Worker) handleConn(nc net.Conn) {
 		return
 	}
 
-	// A MsgSwitch connection is a control request from a tm running inside this
-	// session: forward it to the attached relay and close, without attaching (so
-	// the current client is not displaced).
-	if mt == proto.MsgSwitch {
-		w.forwardSwitch(payload)
-
-		return
-	}
-
-	// A MsgKill connection ends the session without attaching: shutdown terminates
-	// the shell, tells any attached client the session is over, and removes the
-	// session's files. It runs synchronously here, so the deferred close of this
-	// connection tells the killer that teardown is done.
-	if mt == proto.MsgKill {
-		_ = w.Close()
-
-		return
-	}
-
-	// A MsgScreen connection asks for what the session's main screen shows, as
-	// history text, so /history can page it after the log (which holds only what
-	// has scrolled off). The deferred close of this connection ends the reply.
-	if mt == proto.MsgScreen {
-		w.mu.Lock()
-		snap := w.sb.Snapshot()
-		w.mu.Unlock()
-
-		sendFrames(c, snap)
-
-		return
-	}
-
-	// A MsgClear connection wipes the session's recorded history — its log file —
-	// without attaching, so a later attach replays none of it. The session and any
-	// attached client run on undisturbed; the deferred close of this connection
-	// tells the requester the wipe is done.
-	if mt == proto.MsgClear {
-		_ = w.sb.Clear()
-
-		w.mu.Lock()
-		w.cleared = true
-		w.mu.Unlock()
+	// A MsgHello connection is the server's control connection (see control.go),
+	// kept open for as long as both run.
+	if mt == proto.MsgHello {
+		w.serveControl(c, payload)
 
 		return
 	}
 
 	if mt != proto.MsgAttach {
+		w.serveRequest(c, mt, payload)
+
 		return
 	}
 
@@ -274,6 +252,11 @@ func (w *Worker) handleConn(nc net.Conn) {
 	if err != nil {
 		return
 	}
+
+	// The relay at the other end may be a network away, past one or two servers
+	// that only copy frames: the two ends keep the stream alive between them, so
+	// each notices when the other is gone.
+	c.KeepAlive(proto.PingEvery, proto.PingTimeout)
 
 	if !w.register(c, att) {
 		return
@@ -286,6 +269,42 @@ func (w *Worker) handleConn(nc net.Conn) {
 		w.client = nil
 	}
 	w.mu.Unlock()
+}
+
+// serveRequest serves a one-shot request, whose first frame (mt, payload) the
+// caller has read. The caller closes c afterwards, which is how the requester
+// learns the request was carried out.
+func (w *Worker) serveRequest(c *proto.Conn, mt proto.MsgType, payload []byte) {
+	switch mt {
+	case proto.MsgSwitch:
+		// A control request from a tm running inside this session: forward it to
+		// the attached relay, without attaching (so the current client is not
+		// displaced).
+		w.forwardSwitch(payload)
+	case proto.MsgKill:
+		// End the session without attaching: shutdown terminates the shell, tells
+		// any attached client the session is over, and removes the session's
+		// files. It runs synchronously here, so the close of this connection tells
+		// the killer that teardown is done.
+		_ = w.Close()
+	case proto.MsgScreen:
+		// What the session's main screen shows, as history text, so /history can
+		// page it after the log (which holds only what has scrolled off).
+		w.mu.Lock()
+		snap := w.sb.Snapshot()
+		w.mu.Unlock()
+
+		sendFrames(c, snap)
+	case proto.MsgClear:
+		// Wipe the session's recorded history — its log file — without attaching,
+		// so a later attach replays none of it. The session and any attached client
+		// run on undisturbed.
+		_ = w.sb.Clear()
+
+		w.mu.Lock()
+		w.cleared = true
+		w.mu.Unlock()
+	}
 }
 
 // forwardSwitch relays a switch request to the currently attached client (the
@@ -506,6 +525,8 @@ func (w *Worker) serveInput(c *proto.Conn) {
 func (w *Worker) shutdown() {
 	w.once.Do(func() {
 		w.mu.Lock()
+		w.shuttingDown = true
+
 		if w.client != nil {
 			_ = w.client.Write(proto.MsgExit, nil)
 			_ = w.client.Close()
@@ -517,6 +538,13 @@ func (w *Worker) shutdown() {
 		_ = w.pty.Close()
 		_ = w.sb.Close()
 		_ = store.New(w.paths).DeleteSession(w.sess.ID)
+
+		// After the delete, so a server refetching on the Exit no longer lists
+		// the session.
+		w.mu.Lock()
+		w.exitControl()
+		w.mu.Unlock()
+
 		_ = w.lock.Close() // after the delete, so the session never looks dead while listed
 		close(w.done)
 	})

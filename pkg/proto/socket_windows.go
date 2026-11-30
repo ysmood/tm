@@ -17,6 +17,9 @@ const dialTimeout = 5 * time.Second
 // SockAddr returns the named-pipe path that addresses a session on Windows.
 func SockAddr(_ config.Paths, id string) string { return `\\.\pipe\tm-` + id }
 
+// ServerAddr returns the named pipe a home's server listens on.
+func ServerAddr(p config.Paths) string { return `\\.\pipe\tm-server-` + p.HomeHash() }
+
 // Listen creates a named-pipe listener at addr.
 func Listen(addr string) (net.Listener, error) {
 	return winio.ListenPipe(addr, nil)

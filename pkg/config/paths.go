@@ -2,6 +2,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 )
@@ -125,6 +127,53 @@ func (p Paths) WorkerLogFile(id string) string {
 // own directory rather than next to the socket, so a /tmp cleaner can't take it.
 func (p Paths) LockFile(id string) string {
 	return filepath.Join(p.SessionDir(id), "worker.lock")
+}
+
+// ServerLock is the file the running server holds an exclusive lock on, which
+// keeps it to one server per home.
+func (p Paths) ServerLock() string { return filepath.Join(p.Home, "server.lock") }
+
+// ServerLog captures the server process's own output.
+func (p Paths) ServerLog() string { return filepath.Join(p.Home, "server.log") }
+
+// ServerSock is the unix socket the server listens on and clients dial (unix
+// only). It is named after the home (see HomeHash), so homes sharing a runtime
+// directory each get their own server instead of one taking the other's socket.
+func (p Paths) ServerSock() string {
+	return filepath.Join(p.sock(), "server-"+p.HomeHash()+".sock")
+}
+
+// HomeHash identifies the home in names that live outside it: the first 12 hex
+// characters of the SHA-256 of its absolute path, symlinks resolved. The path
+// is resolved as far as it exists, so the hash is the same before and after the
+// home is created.
+func (p Paths) HomeHash() string {
+	sum := sha256.Sum256([]byte(canonical(p.Home)))
+
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// canonical is path made absolute with symlinks resolved in its longest
+// existing prefix, so it names the same place whether or not it exists yet.
+func canonical(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+
+	rest := ""
+
+	for dir := abs; ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+
+		if filepath.Dir(dir) == dir {
+			return abs
+		}
+
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
 }
 
 // EnsureDirs creates Home and the directories shared by every session.

@@ -59,24 +59,10 @@ func readContains(nc net.Conn, c *proto.Conn, want string) bool {
 	}
 }
 
-// TestRelayUnderPTY runs the relay directly under a PTY (no menu) to confirm it
-// forwards input and output correctly, isolating it from the menu that normally
-// drives it.
-func TestRelayUnderPTY(t *testing.T) {
-	e := setupTM(t)
-	e.spawn("rly")
-
-	tm := e.attachRelay("rly")
-	tm.run("ok")
-
-	tm.write(keyMenu) // the bare relay has no menu loop: the key just ends it
-	tm.waitExit()
-}
-
 // TestRelaySwitchesSessions proves the real relay switches sessions in place
-// instead of nesting: a relay attached to session aaa is told (via aaa's worker,
-// exactly as an in-session tm would) to hand over to bbb, and afterwards the same
-// terminal is driving bbb. Each session reports its identity via $TM_SESSION, so
+// instead of nesting: a relay attached to session aaa is told (via the server
+// and aaa's worker, exactly as an in-session tm would) to hand over to bbb, and
+// afterwards the same terminal is driving bbb. Each session reports its identity via $TM_SESSION, so
 // the WHO= markers come from the session's own shell, not the echoed input.
 func TestRelaySwitchesSessions(t *testing.T) {
 	e := setupTM(t)
@@ -87,30 +73,24 @@ func TestRelaySwitchesSessions(t *testing.T) {
 	tm.write("echo WHO=$TM_SESSION" + keyEnter)
 	tm.must("WHO=aaa")
 
-	// Ask aaa's worker to hand the relay to bbb — what controller.Switch does,
+	// Ask the server to hand aaa's relay to bbb — what an in-session tm does,
 	// including the target's display name so the relay can announce the switch.
-	nc, err := proto.Dial(proto.SockAddr(e.paths, "aaa"))
-	e.E(err)
+	// It returns once aaa's worker has forwarded the request to the relay.
+	mark := tm.mark()
 
-	conn := proto.NewConn(nc)
-	e.E(conn.Write(proto.MsgSwitch, proto.SwitchTarget{ID: "bbb", Name: "bbb"}.Encode()))
+	e.E(e.client().SwitchSession("aaa", proto.SwitchTarget{NS: e.ns, ID: "bbb", Name: "bbb"}))
 
-	// Block until the worker closes the connection, which is how it acknowledges
-	// having forwarded the request to the relay.
-	for {
-		if _, _, rerr := conn.Read(); rerr != nil {
-			break
-		}
-	}
+	tm.mustFrom(mark, switchedMsg) // the relay announces the session it switched to
 
-	_ = nc.Close()
-
-	tm.must(switchedMsg) // the relay announces the session it switched to
+	// The relay announces the switch before it has attached to bbb, so wait for
+	// bbb's replayed prompt — keys typed before then would go nowhere.
+	tm.mustFrom(mark, testPrompt)
+	tm.quiet()
 
 	tm.write("echo WHO=$TM_SESSION" + keyEnter)
 	tm.must("WHO=bbb")
 
-	tm.write(keyMenu)
+	tm.detach()
 	tm.waitExit()
 }
 
@@ -135,14 +115,18 @@ func TestReattachReplaysHistoryPastClear(t *testing.T) {
 	first.write("echo AFTER-CLEAR-MARK" + keyEnter)
 	first.must("AFTER-CLEAR-MARK")
 
-	first.write(keyMenu) // detach; the session keeps running
+	first.detach() // the session keeps running
 	first.waitExit()
 
 	// Re-attach: the replay redraws the session's last window from its log.
-	second := e.start("__attach", "--id", "clr")
-	second.must("AFTER-CLEAR-MARK")
+	second := e.start()
+	second.must("clr")
 
-	replay := second.out.String()
+	mark := second.mark()
+	second.enter("clr")
+	second.mustFrom(mark, "AFTER-CLEAR-MARK")
+
+	replay := second.since(mark)
 
 	// The pre-clear content the user wants to scroll back to is present...
 	second.Desc("replay must contain pre-clear history: %q", replay).
@@ -153,7 +137,7 @@ func TestReattachReplaysHistoryPastClear(t *testing.T) {
 	second.Desc("replay must not re-run ED2 (clear screen): %q", replay).
 		False(strings.Contains(replay, "\x1b[2J"))
 
-	second.write(keyMenu)
+	second.detach()
 	second.waitExit()
 }
 
@@ -167,7 +151,7 @@ func TestHistoryShowsScreen(t *testing.T) {
 	first := e.attachRelay("hst")
 	first.write("echo ON-SCREEN-$((1+1))" + keyEnter) // the echo of the input can't match
 	first.must("ON-SCREEN-2")
-	first.write(keyMenu) // detach; the session keeps running
+	first.detach() // the session keeps running
 	first.waitExit()
 
 	log, err := os.ReadFile(e.st.Paths().LogFile("hst"))

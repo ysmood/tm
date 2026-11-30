@@ -94,3 +94,11 @@ func ClearedHistoryNotice(name string) string {
 func KilledCurrentSessionNotice(name string) []byte {
 	return notice("[tm killed session ", name, "]")
 }
+
+// ReconnectingNotice is shown when the relay lost its stream — the server
+// crashed — and is reconnecting to the same session.
+func ReconnectingNotice() []byte { return notice("[tm reconnecting…]", "", "") }
+
+// ServerStoppedNotice is shown when tm leaves because its server was stopped on
+// purpose (`tm server --stop`).
+func ServerStoppedNotice() []byte { return notice("[tm server stopped]", "", "") }

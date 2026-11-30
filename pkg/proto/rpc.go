@@ -1,0 +1,74 @@
+package proto
+
+import "encoding/json"
+
+// Request is an rpc call: Op names it and Args carries its arguments. ID
+// matches the Reply to it.
+type Request struct {
+	ID   uint64          `json:"id"`
+	Op   string          `json:"op"`
+	Args json.RawMessage `json:"args,omitempty"`
+}
+
+// Reply answers the Request with the same ID: its Result, or Error.
+type Reply struct {
+	ID     uint64          `json:"id"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
+
+// Event is pushed to an rpc stream that subscribed (OpSubscribe): something
+// changed, and the client refetches what it shows.
+type Event struct {
+	// Kind is EventSessions or EventNamespaces.
+	Kind string `json:"kind"`
+	// NS is the namespace whose sessions changed, when Kind is EventSessions.
+	NS string `json:"ns,omitempty"`
+	// Reason is the Bye's reason, when Kind is EventBye.
+	Reason string `json:"reason,omitempty"`
+}
+
+// Event kinds.
+const (
+	// EventSessions: a session in Event.NS was added, removed or renamed.
+	EventSessions = "sessions"
+	// EventNamespaces: a namespace was added, removed, renamed, or changed state.
+	EventNamespaces = "namespaces"
+	// EventBye: the server closed the rpc stream on purpose (see Event.Reason).
+	// The client makes it up when the Bye arrives; no server sends it.
+	EventBye = "bye"
+)
+
+// Rpc operations.
+const (
+	OpSubscribe = "subscribe"
+
+	OpNamespacesList   = "namespaces.list"
+	OpNamespacesCreate = "namespaces.create"
+	OpNamespacesRename = "namespaces.rename"
+	OpNamespacesDrop   = "namespaces.drop"
+
+	OpSessionsList    = "sessions.list"
+	OpSessionsGet     = "sessions.get"
+	OpSessionsPropose = "sessions.propose"
+	OpSessionsCreate  = "sessions.create"
+	OpSessionsRename  = "sessions.rename"
+	OpSessionsKill    = "sessions.kill"
+	OpSessionsClear   = "sessions.clear"
+	OpSessionsSwitch  = "sessions.switch"
+	OpSessionsReap    = "sessions.reap"
+
+	OpStatus     = "status"
+	OpServerStop = "server.stop"
+)
+
+// Args is the argument object rpc operations share: each reads the fields it
+// needs.
+type Args struct {
+	NS     string         `json:"ns,omitempty"`
+	ID     string         `json:"id,omitempty"`
+	Name   string         `json:"name,omitempty"`
+	Cwd    string         `json:"cwd,omitempty"`
+	Target *SwitchTarget  `json:"target,omitempty"`
+	Create *CreateSession `json:"create,omitempty"`
+}

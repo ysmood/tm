@@ -6,10 +6,12 @@ package attach
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/muesli/cancelreader"
 	"github.com/ysmood/tm/pkg/client"
@@ -140,7 +142,7 @@ type Options struct {
 	InAltScreen bool
 	// Name is the display name of the session first attached to, used for the
 	// status notice printed if that session's shell exits. It is empty when the
-	// name is unknown (e.g. the bare __attach relay), which suppresses the notice.
+	// name is unknown, which suppresses the notice.
 	Name string
 }
 
@@ -159,7 +161,20 @@ const (
 	// the relay), so the session is gone. The caller returns to the top-level menu
 	// rather than leaving tm, so the user can pick or start another session.
 	OutcomeSessionExited
+	// OutcomeServerStopped means the server was stopped on purpose (`tm server
+	// --stop`). The sessions keep running, but nothing restarts the server until
+	// tm runs again, so the caller leaves tm.
+	OutcomeServerStopped
 )
+
+// outcomeLost is a session whose stream ended with neither an Exit nor a Bye:
+// the server crashed or the network dropped. The relay reconnects (see runRelay),
+// so it never reaches the caller.
+const outcomeLost Outcome = -1
+
+// reconnectGrace is how soon after reconnecting a lost stream may be lost again
+// before the relay gives up instead of reconnecting forever.
+const reconnectGrace = 2 * time.Second
 
 // Dialer opens an attach stream to session id in namespace ns, sending att as
 // its first frame.
@@ -292,10 +307,26 @@ func runRelay(
 
 	go r.inputLoop(in, ended, onEnd)
 
+	var reconnected time.Time
+
 	for {
 		next, oc, serr := r.session(dial, ns, id, opt, out, ended)
 		if serr != nil {
 			return OutcomeInputEnded, r.alt.Load(), serr
+		}
+
+		if oc == outcomeLost {
+			// The stream was lost, not ended: the session is most likely still
+			// running behind a server that crashed. Reconnect — the dialer starts a
+			// new server if need be — and redraw the session's screen.
+			if time.Since(reconnected) < reconnectGrace {
+				return OutcomeInputEnded, r.alt.Load(), errors.New("lost the connection to the tm server")
+			}
+
+			_, _ = out.Write(ReconnectingNotice())
+			reconnected, opt.Replay = time.Now(), true
+
+			continue
 		}
 
 		if next == nil {
@@ -391,7 +422,7 @@ func (r *relay) session(
 	stopResize := watchResize(c)
 	defer stopResize()
 
-	target := make(chan *proto.SwitchTarget, 1)
+	target := make(chan streamEnd, 1)
 
 	go func() { target <- r.pumpOutput(c, out) }()
 
@@ -408,16 +439,39 @@ func (r *relay) session(
 		}
 
 		return nil, OutcomeInputEnded, nil
-	case t := <-target:
-		// A target means switch to another session (the Outcome is unused by the
-		// caller). Otherwise the session's shell exited or its worker dropped the
-		// relay — the session is gone, so app.Run falls back to the top-level menu.
-		if t != nil {
-			return t, OutcomeInputEnded, nil
+	case end := <-target:
+		// A switch target means switch to another session (the Outcome is unused
+		// by the caller).
+		if end.switchTo != nil {
+			return end.switchTo, OutcomeInputEnded, nil
 		}
 
-		return nil, OutcomeSessionExited, nil
+		return nil, end.outcome(), nil
 	}
+}
+
+// streamEnd is why an attach stream stopped delivering output.
+type streamEnd struct {
+	// switchTo is set when the session asked the relay to switch to another.
+	switchTo *proto.SwitchTarget
+	// bye is set when the server closed the stream on purpose, with this reason.
+	bye string
+	// lost is set when the stream ended with neither an Exit nor a Bye.
+	lost bool
+}
+
+// outcome maps a stream's end, other than a switch, to the relay's Outcome: a
+// lost stream reconnects, a server that stopped leaves tm, and anything else —
+// the session's shell exited, its namespace went away — returns to the menu.
+func (e streamEnd) outcome() Outcome {
+	switch {
+	case e.lost:
+		return outcomeLost
+	case e.bye == proto.ByeStopping:
+		return OutcomeServerStopped
+	}
+
+	return OutcomeSessionExited
 }
 
 // dialSession opens the attach stream to ns/id, returning the framed
@@ -443,16 +497,17 @@ func (r *relay) dialSession(dial Dialer, ns, id string, opt Options) (*proto.Con
 	return c, nil
 }
 
-// pumpOutput forwards worker output to out until the connection closes, the
-// session exits, or the worker asks the relay to switch — which it reports by
-// returning the target (nil otherwise). While forwarding it tracks the
-// alternate-screen state, so leaving the session knows whether sending
-// altScreenExit is needed.
-func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) *proto.SwitchTarget {
+// pumpOutput forwards worker output to out until the stream ends, reporting
+// why: the session exited (Exit), the server closed it on purpose (Bye), the
+// worker asked the relay to switch (SwitchTo), or it was lost. Telling a lost
+// stream apart is what lets the relay reconnect after a server crash instead of
+// dropping to the menu. While forwarding it tracks the alternate-screen state,
+// so leaving the session knows whether sending altScreenExit is needed.
+func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
 	for {
 		mt, payload, err := c.Read()
 		if err != nil {
-			return nil // the connection closed or the session exited
+			return streamEnd{lost: true}
 		}
 
 		switch mt {
@@ -461,12 +516,14 @@ func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) *proto.SwitchTarget {
 			r.trackAlt(payload)
 		case proto.MsgSwitchTo:
 			if t, derr := proto.DecodeSwitchTarget(payload); derr == nil {
-				return &t
+				return streamEnd{switchTo: &t}
 			}
 
-			return nil
+			return streamEnd{}
 		case proto.MsgExit:
-			return nil
+			return streamEnd{}
+		case proto.MsgBye:
+			return streamEnd{bye: string(payload)}
 		}
 	}
 }

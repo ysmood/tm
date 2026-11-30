@@ -1,0 +1,478 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/lock"
+	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/store"
+)
+
+// Server is the `tm server` process: one per home, owning every session's
+// record and worker. Clients reach it over its socket; it serves each stream —
+// rpc, attach, history — with the same handlers whatever carried it.
+type Server struct {
+	core    *Core
+	paths   config.Paths
+	ln      net.Listener
+	started time.Time
+
+	mu sync.Mutex
+	// streams is every open client stream, so stopping can say Bye on each.
+	streams map[*proto.Conn]struct{}
+	// subs is the rpc streams that subscribed to events.
+	subs map[*proto.Conn]struct{}
+	// workers is the control connection to each session's worker, by id.
+	workers map[string]*proto.Conn
+	// incompatible is the sessions whose worker speaks another worker protocol.
+	incompatible map[string]bool
+	stopping     bool
+	stopped      chan struct{}
+
+	// recordMu serializes the requests that check-then-write a record (names
+	// must stay unique), which clients may send at the same time.
+	recordMu sync.Mutex
+}
+
+// Run is `tm server`: it serves home p until asked to stop, starting session
+// workers from exe. If another server already holds p's lock it returns nil at
+// once, so a client may start servers freely and dial whichever answers.
+func Run(p config.Paths, exe string) error {
+	if err := p.EnsureDirs(); err != nil {
+		return err
+	}
+
+	lk, err := lock.Hold(p.ServerLock())
+	if errors.Is(err, lock.ErrHeld) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+
+	defer func() { _ = lk.Close() }()
+
+	if err := p.CheckRuntime(); err != nil {
+		return err
+	}
+
+	s := New(NewCore(store.New(p), exe))
+
+	if _, err := s.core.st.EnsureDefaultNamespace(); err != nil {
+		return err
+	}
+
+	s.takeOver()
+
+	// Only the lock holder gets here, so a socket file left behind is a dead
+	// server's, and is replaced (see proto.Listen).
+	addr := proto.ServerAddr(p)
+
+	ln, err := proto.Listen(addr)
+	if err != nil {
+		return err
+	}
+
+	log.Printf("server %d listening on %s", os.Getpid(), addr)
+
+	s.Serve(ln)
+
+	_ = os.Remove(addr) // before the lock goes, so a successor's socket is never removed
+
+	return nil
+}
+
+// New builds a server over core. Serve starts it.
+func New(core *Core) *Server {
+	return &Server{
+		core:         core,
+		paths:        core.st.Paths(),
+		started:      time.Now(),
+		streams:      map[*proto.Conn]struct{}{},
+		subs:         map[*proto.Conn]struct{}{},
+		workers:      map[string]*proto.Conn{},
+		incompatible: map[string]bool{},
+		stopped:      make(chan struct{}),
+	}
+}
+
+// Serve accepts streams on ln until the server is stopped.
+func (s *Server) Serve(ln net.Listener) {
+	s.ln = ln
+
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go s.serveConn(nc)
+		}
+	}()
+
+	<-s.stopped
+
+	_ = ln.Close()
+}
+
+// Stop says Bye to every client stream and worker, then stops serving. The
+// workers, and their shells, keep running: the Bye tells them not to restart
+// the server.
+func (s *Server) Stop() {
+	s.mu.Lock()
+
+	if s.stopping {
+		s.mu.Unlock()
+
+		return
+	}
+
+	s.stopping = true
+
+	conns := make([]*proto.Conn, 0, len(s.streams)+len(s.workers))
+	for c := range s.streams {
+		conns = append(conns, c)
+	}
+
+	for _, c := range s.workers {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+
+	sayBye(conns, proto.ByeStopping)
+	close(s.stopped)
+}
+
+// byeGrace bounds how long a Bye may take to go out before its stream is
+// closed anyway: a peer that stopped reading must not hold the server up.
+const byeGrace = time.Second
+
+// sayBye sends a Bye with reason on every one of conns, then closes them.
+func sayBye(conns []*proto.Conn, reason string) {
+	var wg sync.WaitGroup
+
+	for _, c := range conns {
+		wg.Go(func() { _ = c.WriteString(proto.MsgBye, reason) })
+	}
+
+	sent := make(chan struct{})
+
+	go func() {
+		wg.Wait()
+		close(sent)
+	}()
+
+	select {
+	case <-sent:
+	case <-time.After(byeGrace):
+	}
+
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// takeOver adopts the workers already running — started by a server that has
+// since died or been stopped — opening a control connection to each, and
+// removes the sessions whose worker is dead.
+func (s *Server) takeOver() {
+	n, err := s.core.Reap()
+	if err != nil {
+		log.Printf("reap: %v", err)
+	} else if n > 0 {
+		log.Printf("removed %d dead sessions", n)
+	}
+
+	sessions, err := s.core.st.ListSessions()
+	if err != nil {
+		log.Printf("list sessions: %v", err)
+
+		return
+	}
+
+	for _, sess := range sessions {
+		if err := s.connectWorker(sess.ID); err != nil {
+			log.Printf("take over session %s: %v", sess.ID, err)
+		}
+	}
+}
+
+// connectWorker opens the control connection to session id's worker (see
+// worker.control) and watches it. A worker that speaks another worker protocol
+// is marked incompatible: an older tm started it, and it can only be killed.
+func (s *Server) connectWorker(id string) error {
+	nc, err := proto.Dial(proto.SockAddr(s.paths, id))
+	if err != nil {
+		return err
+	}
+
+	c := proto.NewConn(nc)
+
+	if _, err := proto.Open(c, proto.Hello{Proto: proto.WorkerVersion, Kind: proto.KindControl}, "worker"); err != nil {
+		_ = c.Close()
+
+		var mismatch *proto.MismatchError
+		if errors.As(err, &mismatch) || errors.Is(err, io.EOF) {
+			s.mu.Lock()
+			s.incompatible[id] = true
+			s.mu.Unlock()
+		}
+
+		return err
+	}
+
+	s.mu.Lock()
+	if old := s.workers[id]; old != nil {
+		_ = old.Close()
+	}
+
+	s.workers[id] = c
+	s.mu.Unlock()
+
+	go s.watchWorker(id, c)
+
+	return nil
+}
+
+// watchWorker waits for a worker's control connection to end. The worker sends
+// Exit when its shell ends; without one, the worker died, and the session it
+// leaves behind is removed. Either way every subscriber is told.
+func (s *Server) watchWorker(id string, c *proto.Conn) {
+	exited := false
+
+	for {
+		mt, _, err := c.Read()
+		if err != nil {
+			break
+		}
+
+		if mt == proto.MsgExit {
+			exited = true
+		}
+	}
+
+	s.mu.Lock()
+	if s.workers[id] == c {
+		delete(s.workers, id)
+	}
+
+	stopping := s.stopping
+	s.mu.Unlock()
+
+	if stopping {
+		return
+	}
+
+	if !exited {
+		log.Printf("worker of session %s died", id)
+
+		_, _ = s.core.Reap()
+	}
+
+	s.broadcast(proto.Event{Kind: proto.EventSessions})
+}
+
+// serveConn answers a stream's Hello and serves it by kind.
+func (s *Server) serveConn(nc net.Conn) {
+	c := proto.NewConn(nc)
+	defer func() { _ = c.Close() }()
+
+	h, err := proto.Accept(c, proto.Version, s.core.Host())
+	if err != nil {
+		return
+	}
+
+	if !s.addStream(c) {
+		_ = c.WriteString(proto.MsgBye, proto.ByeStopping)
+
+		return
+	}
+
+	defer s.dropStream(c)
+
+	switch h.Kind {
+	case proto.KindRPC:
+		s.serveRPC(c)
+	case proto.KindAttach:
+		s.serveAttach(c)
+	case proto.KindHistory:
+		s.serveHistory(c)
+	default:
+		_ = c.WriteString(proto.MsgError, "unknown stream kind: "+h.Kind)
+	}
+}
+
+// addStream records an open client stream, reporting false once the server is
+// stopping.
+func (s *Server) addStream(c *proto.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stopping {
+		return false
+	}
+
+	s.streams[c] = struct{}{}
+
+	return true
+}
+
+func (s *Server) dropStream(c *proto.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(s.streams, c)
+	delete(s.subs, c)
+}
+
+// broadcast pushes ev to every subscribed rpc stream.
+func (s *Server) broadcast(ev proto.Event) {
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+
+	s.mu.Lock()
+	subs := make([]*proto.Conn, 0, len(s.subs))
+
+	for c := range s.subs {
+		subs = append(subs, c)
+	}
+	s.mu.Unlock()
+
+	// Each on its own goroutine, so a subscriber that stopped reading holds up
+	// neither the others nor the request that changed something.
+	for _, c := range subs {
+		go func() { _ = c.Write(proto.MsgEvent, data) }()
+	}
+}
+
+// serveAttach routes an attach stream to its session's worker: it opens the
+// worker's side of the stream, then copies frames both ways, one at a time with
+// no buffering, so a slow client pushes back on the worker. A worker that goes
+// away without saying Exit took its session with it, so the client is told the
+// session exited.
+func (s *Server) serveAttach(c *proto.Conn) {
+	mt, payload, err := c.Read()
+	if err != nil {
+		return
+	}
+
+	att, err := proto.DecodeAttach(payload)
+	if mt != proto.MsgAttach || err != nil {
+		_ = c.WriteString(proto.MsgError, "expected an attach request")
+
+		return
+	}
+
+	if s.isIncompatible(att.ID) {
+		_ = c.WriteString(proto.MsgError, "session "+att.ID+" was started by an older tm: it can only be killed")
+
+		return
+	}
+
+	wc, err := s.core.Attach(att.NS, att.ID, att)
+	if err != nil {
+		_ = c.WriteString(proto.MsgError, "session "+att.ID+" is unreachable: "+err.Error())
+
+		return
+	}
+
+	defer func() { _ = wc.Close() }()
+
+	if c.Write(proto.MsgOK, nil) != nil {
+		return
+	}
+
+	go func() {
+		copyFrames(wc, c)
+		_ = wc.Close()
+	}()
+
+	if !copyFrames(c, wc) && !s.isStopping() {
+		_ = c.Write(proto.MsgExit, nil)
+	}
+}
+
+// copyFrames copies frames from src to dst until either fails, reporting
+// whether it copied an Exit (the session ended).
+func copyFrames(dst, src *proto.Conn) (exited bool) {
+	for {
+		mt, payload, err := src.Read()
+		if err != nil {
+			return exited
+		}
+
+		if mt == proto.MsgExit {
+			exited = true
+		}
+
+		if dst.Write(mt, payload) != nil {
+			return exited
+		}
+	}
+}
+
+// serveHistory streams a session's recorded history (see Core.History) as
+// Output frames, then closes the stream.
+func (s *Server) serveHistory(c *proto.Conn) {
+	mt, payload, err := c.Read()
+	if err != nil {
+		return
+	}
+
+	ref, err := proto.DecodeRef(payload)
+	if mt != proto.MsgHistory || err != nil {
+		_ = c.WriteString(proto.MsgError, "expected a history request")
+
+		return
+	}
+
+	hist, err := s.core.History(ref.NS, ref.ID)
+	if err != nil {
+		_ = c.WriteString(proto.MsgError, err.Error())
+
+		return
+	}
+
+	defer func() { _ = hist.Close() }()
+
+	if c.Write(proto.MsgOK, nil) != nil {
+		return
+	}
+
+	buf := make([]byte, 32*1024)
+
+	for {
+		n, err := hist.Read(buf)
+		if n > 0 && c.Write(proto.MsgOutput, buf[:n]) != nil {
+			return
+		}
+
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) isStopping() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.stopping
+}
+
+func (s *Server) isIncompatible(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.incompatible[id]
+}

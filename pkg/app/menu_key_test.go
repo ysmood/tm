@@ -172,7 +172,7 @@ func TestFirstLaunchAttachErasesPicker(t *testing.T) {
 	seed := e.attachRelay("aaa")
 	seed.write("echo AAA-HIST-MARK" + keyEnter)
 	seed.must("AAA-HIST-MARK")
-	seed.write(keyMenu)
+	seed.detach()
 	seed.waitExit()
 
 	// Launch the menu from a shell prompt and attach to aaa; its history replays.
@@ -194,7 +194,7 @@ func TestFirstLaunchAttachErasesPicker(t *testing.T) {
 	tm.Desc("the picker must be erased — no command rows left behind: %q", screen).
 		False(strings.Contains(screen, menuRow))
 	tm.Desc("the picker must be erased — no header left behind: %q", screen).
-		False(strings.Contains(screen, "namespace: default"))
+		False(strings.Contains(screen, "namespace: "))
 
 	tm.detach()
 	tm.waitExit()
@@ -214,7 +214,7 @@ func TestInlineMenuClearsLikeFzf(t *testing.T) {
 	seed := e.attachRelay("bbb")
 	seed.write("echo BBB-HISTORY-MARK" + keyEnter)
 	seed.must("BBB-HISTORY-MARK")
-	seed.write(keyMenu)
+	seed.detach()
 	seed.waitExit()
 
 	// Attach to aaa and print a marker we expect to stay on screen.
@@ -243,6 +243,6 @@ func TestInlineMenuClearsLikeFzf(t *testing.T) {
 	tm.Desc("the picker must be erased, not left on screen: %q", screen).
 		False(strings.Contains(screen, menuRow))
 
-	tm.write(keyMenu) // the bare relay has no menu loop: the key ends it
+	tm.detach()
 	tm.waitExit()
 }

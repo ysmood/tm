@@ -1,6 +1,7 @@
 // Command tm is a lightweight terminal multiplexer manager. Running it with no
-// arguments opens the interactive menu; the hidden __worker and __attach
-// subcommands are used internally to run and connect to persistent sessions.
+// arguments opens the interactive menu, starting tm's server in the background
+// when it isn't running. `tm server` runs that server in the foreground, and
+// `tm server --stop` stops it; the hidden __worker subcommand runs one session.
 package main
 
 import (
@@ -14,12 +15,16 @@ import (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "__worker":
-			exit(app.RunWorker(sessionID("worker", os.Args[2:])), "worker")
+		case "server":
+			fs := flag.NewFlagSet("server", flag.ExitOnError)
+			stop := fs.Bool("stop", false, "stop the running server; sessions keep running")
+			_ = fs.Parse(os.Args[2:])
+
+			exit(app.RunServer(*stop), "server")
 
 			return
-		case "__attach":
-			exit(app.RunAttach(sessionID("attach", os.Args[2:])), "attach")
+		case "__worker":
+			exit(app.RunWorker(sessionID("worker", os.Args[2:])), "worker")
 
 			return
 		}
@@ -28,8 +33,8 @@ func main() {
 	exit(app.Run(), "")
 }
 
-// sessionID parses the --id flag both hidden subcommands take, naming the flag
-// set after the subcommand (sub) so a usage error reports the right one.
+// sessionID parses the --id flag the hidden __worker subcommand takes, naming
+// the flag set after the subcommand (sub) so a usage error reports the right one.
 func sessionID(sub string, args []string) string {
 	fs := flag.NewFlagSet(sub, flag.ExitOnError)
 	id := fs.String("id", "", "session id")

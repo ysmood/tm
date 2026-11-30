@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -97,38 +98,27 @@ func TestMenuReattachCycle(t *testing.T) {
 	}
 }
 
-// TestMenuReapsUnreachableSession reproduces the "can't re-enter a session, it
-// bounces forever" bug and proves the fix. A session whose worker died without a
-// clean shutdown (SIGKILL here; equivalently a reboot that clears the socket dir)
-// leaves a record with a stale PID. Attaching to it makes the relay fail to dial
-// and exit, bouncing back to the menu. Before the fix the dead session stayed
-// listed, so reselecting it bounced forever; now the failed attach reaps it and it
-// drops out of the menu.
-//
-// To hold the menu on a doomed-but-still-listed session, the session is spawned
-// outside the menu so it survives the startup prune, then killed while the menu is
-// up.
-func TestMenuReapsUnreachableSession(t *testing.T) {
+// TestMenuDropsDeadSession: a session whose worker dies without a clean shutdown
+// (SIGKILL here) drops out of an open menu on its own. The server sees the
+// worker's control connection close without an Exit, removes the session, and
+// tells every subscribed menu, which refetches — so the dead session can't be
+// picked and bounce back to the menu.
+func TestMenuDropsDeadSession(t *testing.T) {
 	e := setupTM(t)
 	pid := e.spawn("victim")
 
 	tm := e.start()
 	tm.must("victim") // the live session is listed in the menu
 
-	// Kill the worker hard while the menu is up: the record and socket file linger
-	// but nothing serves, so attaching will fail to dial.
 	e.E(syscall.Kill(pid, syscall.SIGKILL))
 	e.True(pidGone(pid))
 
-	tm.write(keyEnter) // pick the session -> attach -> bounces back to the menu
+	screen := tm.waitScreen(func(v *vt) bool { return !strings.Contains(v.visible(), "victim") })
+	e.Desc("the dead session is still listed: %s", screen.visible()).
+		False(strings.Contains(screen.visible(), "victim"))
 
-	// The fix: the failed attach reaps the dead session, so the menu reports it was
-	// removed rather than silently re-listing it...
-	tm.must("unreachable")
-
-	// ...and it is gone from the store, so it cannot be picked again.
-	left, _ := e.st.ListSessions()
-	e.Desc("the dead session should have been reaped").Len(left, 0)
+	// ...and it is gone from the store.
+	e.True(e.recordGone("victim"))
 
 	tm.write(keyCtrlC)
 	tm.waitExit()

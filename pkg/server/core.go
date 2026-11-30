@@ -95,9 +95,13 @@ func (c *Core) ProposeName(ns, cwd string) (string, error) {
 // CreateSession writes a new session record and starts its detached worker,
 // whose shell runs in the request's directory with its environment and shell.
 func (c *Core) CreateSession(req proto.CreateSession) (proto.Session, error) {
+	id, err := c.newSessionID(req.ID)
+	if err != nil {
+		return proto.Session{}, err
+	}
+
 	sess := store.Session{
-		// A random UUID, so ids never collide without having to check the store.
-		ID:        uuid.New().String(),
+		ID:        id,
 		Name:      req.Name,
 		Namespace: req.NS,
 		Shell:     req.Shell, // empty: the worker picks the platform's default
@@ -115,6 +119,28 @@ func (c *Core) CreateSession(req proto.CreateSession) (proto.Session, error) {
 	}
 
 	return c.st.GetSession(sess.ID)
+}
+
+// newSessionID is the id for a new session: want when the request picks one —
+// it must be a plain name no session has — else a random UUID, so ids never
+// collide without having to check the store.
+func (c *Core) newSessionID(want string) (string, error) {
+	if want == "" {
+		return uuid.New().String(), nil
+	}
+
+	for _, r := range want {
+		ok := r == '-' || r == '_' || r == '.' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !ok || want[0] == '.' {
+			return "", errors.New("invalid session id: " + want)
+		}
+	}
+
+	if _, err := c.st.GetSession(want); err == nil {
+		return "", errors.New("session id already in use: " + want)
+	}
+
+	return want, nil
 }
 
 // RenameSession renames a session (see store.RenameSession).

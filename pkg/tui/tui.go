@@ -69,6 +69,10 @@ const (
 	// run from within the session's shell, this very process) with it, so the menu
 	// quits and app.Run tears the relay down around the kill.
 	ActionKillCurrent
+	// ActionServerStopped means the server was stopped on purpose while the menu
+	// was open (`tm server --stop`): app.Run leaves tm, since nothing restarts
+	// the server until tm runs again.
+	ActionServerStopped
 	// ActionHistory is /history aimed at Result.ID: page that session's recorded
 	// scrollback log in less, the way `git show` opens its output in a pager.
 	// Unlike a clear — done inline — the pager takes over the whole terminal, so
@@ -174,6 +178,10 @@ type sessPayload struct{ ns, id, name string }
 // terminal, is a deliberate act.
 const currentHint = "current"
 
+// incompatibleHint marks a session an older tm started: its worker speaks
+// another protocol, so it can't be attached to, only killed.
+const incompatibleHint = "incompatible (old tm)"
+
 type mode int
 
 const (
@@ -217,6 +225,9 @@ type Model struct {
 	// lists are rebuilt.
 	nsList  []proto.Namespace
 	nsNames map[string]string
+	// events delivers the server's change events, or is nil when the API pushes
+	// none (see waitEvent).
+	events <-chan proto.Event
 
 	// curSession is the name of the session this tm is running inside, or "" when
 	// not launched from within a session. Shown in the header as a nesting hint.
@@ -278,6 +289,10 @@ const (
 // New builds the menu model over api. It opens in the default namespace.
 func New(api client.API) Model {
 	m := Model{api: api, input: newInput("> "), pick: newPicker()}
+	if sub, ok := api.(client.Subscriber); ok {
+		m.events = sub.Events()
+	}
+
 	m.ns = m.defaultNamespace()
 	m.home, _ = os.UserHomeDir()
 	m.setWidth(80) // a sane default until the first WindowSizeMsg
@@ -393,7 +408,50 @@ func wordKey(in *textarea.Model, msg tea.KeyPressMsg) bool {
 }
 
 // Init satisfies tea.Model.
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd { return m.waitEvent() }
+
+// eventMsg carries a change event from the server into the menu.
+type eventMsg proto.Event
+
+// waitEvent waits for the next change event, when the API pushes them (see
+// client.Subscriber), so the menu updates live — a session made, renamed or
+// ended from another terminal, or another machine, shows up at once.
+func (m Model) waitEvent() tea.Cmd {
+	if m.events == nil {
+		return nil
+	}
+
+	ch := m.events
+
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return nil
+		}
+
+		return eventMsg(ev)
+	}
+}
+
+// onEvent refreshes what the menu shows after a change event. Only the lists
+// are refetched, with the query and cursor kept; a prompt or a screen being
+// read is left alone. A server that stopped ends the menu.
+func (m Model) onEvent(ev eventMsg) (tea.Model, tea.Cmd) {
+	if ev.Kind == proto.EventBye && ev.Reason == proto.ByeStopping {
+		m.result = Result{Action: ActionServerStopped}
+		m.quit = true
+
+		return m, tea.Quit
+	}
+
+	m.namespaces()
+
+	if m.mode == modePick && m.pickFor == pickMenu {
+		m.pick.refresh(m.menuItems())
+	}
+
+	return m, m.waitEvent()
+}
 
 // menuItems builds the main menu: the sessions in the active namespace first
 // (attaching is the common action, so they sit at the top and the cursor starts
@@ -410,9 +468,14 @@ func (m *Model) menuItems() []pickerItem {
 			continue
 		}
 
-		items = append(items, pickerItem{
+		item := pickerItem{
 			label: m.sessionLabel(s), text: s.Name, desc: m.sessionDir(s), payload: menuPayload{sess: s},
-		})
+		}
+		if s.Incompatible {
+			item.hint = incompatibleHint
+		}
+
+		items = append(items, item)
 	}
 
 	for _, c := range palette {
@@ -624,6 +687,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setWidth(msg.Width)
 
 		return m, nil
+	case eventMsg:
+		return m.onEvent(msg)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			m.quit = true

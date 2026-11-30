@@ -31,8 +31,10 @@ import (
 
 	gopty "github.com/aymanbagabas/go-pty"
 	"github.com/ysmood/got"
+	"github.com/ysmood/tm/pkg/app"
+	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
-	"github.com/ysmood/tm/pkg/server"
+	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
 
@@ -192,7 +194,22 @@ func setupTM(t *testing.T) *tmEnv {
 	g.E(err)
 	g.Cleanup(func() { _ = os.RemoveAll(rt) })
 
-	paths := config.Paths{Home: t.TempDir(), Runtime: rt}
+	return newEnv(g, config.Paths{Home: t.TempDir(), Runtime: rt})
+}
+
+// otherHome is a second tm installation for the same test: its own home, with
+// the runtime directory of this one, as two TM_HOMEs on one machine share
+// /tmp/tm-<uid>.
+func (e *tmEnv) otherHome() *tmEnv {
+	home, err := os.MkdirTemp("", "tmhome")
+	e.E(err)
+	e.Cleanup(func() { _ = os.RemoveAll(home) })
+
+	return newEnv(e.G, config.Paths{Home: home, Runtime: e.paths.Runtime})
+}
+
+// newEnv prepares the tm installation at paths.
+func newEnv(g got.G, paths config.Paths) *tmEnv {
 	g.E(paths.EnsureDirs())
 
 	bin, err := tmBin()
@@ -200,6 +217,7 @@ func setupTM(t *testing.T) *tmEnv {
 
 	e := &tmEnv{G: g, paths: paths, st: store.New(paths), bin: bin, env: childEnv(paths)}
 	e.killLeftoverWorkers()
+	e.stopServer()
 
 	def, err := e.st.EnsureDefaultNamespace()
 	g.E(err)
@@ -234,29 +252,45 @@ func (e *tmEnv) killLeftoverWorkers() {
 	})
 }
 
-// spawn records a session per id (its name too) and starts each one's worker
-// through the real binary, so a test can begin from live sessions instead of
-// clicking through the menu to create them. It returns the last session's worker
-// pid, which the worker records before signalling ready.
+// stopServer registers a cleanup that stops the test's server, if one was
+// started, with `tm server --stop` — so its workers, which a crashed server
+// would have restart it, let it go. Registered after killLeftoverWorkers, it
+// runs before it.
+func (e *tmEnv) stopServer() {
+	e.Cleanup(func() {
+		cmd := exec.Command(e.bin, "server", "--stop")
+		cmd.Env = e.env
+		_ = cmd.Run()
+	})
+}
+
+// client connects to the test's server, starting it if need be, as tm does.
+func (e *tmEnv) client() *client.Client {
+	e.Helper()
+
+	c, err := client.Connect(app.Dialer(e.paths, e.bin))
+	e.E(err)
+	e.Cleanup(func() { _ = c.Close() })
+
+	return c
+}
+
+// spawn creates a session per id (named after it, too) through the test's
+// server, so a test can begin from live sessions instead of clicking through the
+// menu to create them. It returns the last session's worker pid, which the
+// worker records before signalling ready.
 func (e *tmEnv) spawn(ids ...string) int {
 	e.Helper()
 
+	c := e.client()
 	pid := 0
 
 	for _, id := range ids {
-		sess := store.Session{
-			ID: id, Name: id, Namespace: e.ns,
-			Shell: testShell, CreatedAt: time.Unix(1, 0),
-		}
-
-		e.E(e.st.SaveSession(sess))
-		e.E(server.Spawn(e.bin, e.paths, sess, nil))
-
-		spawned, err := e.st.GetSession(id)
+		sess, err := c.CreateSession(proto.CreateSession{ID: id, NS: e.ns, Name: id, Shell: testShell})
 		e.E(err)
-		e.Gt(spawned.PID, 0)
+		e.Gt(sess.PID, 0)
 
-		pid = spawned.PID
+		pid = sess.PID
 	}
 
 	return pid
@@ -273,23 +307,23 @@ type term struct {
 	out *safeBuilder
 }
 
-// start runs the tm binary with args on a fresh PTY and begins draining its
+// start runs the tm binary on a fresh PTY and begins draining its
 // output. The PTY closes when the test ends.
-func (e *tmEnv) start(args ...string) *term {
+func (e *tmEnv) start() *term {
 	e.Helper()
 
-	return e.startCmd(e.bin, args...)
+	return e.startCmd(e.bin)
 }
 
-// attachRelay starts the bare `tm __attach` relay for a session on its own
-// terminal — no menu loop, so the menu key just ends it — and waits for the
-// session's shell prompt, which the attach's replay redraws (or, if the shell has
-// yet to print it, the live stream delivers). Either way its arrival means the
-// relay is attached and forwarding.
+// attachRelay starts tm on its own terminal and attaches it to a session from
+// the menu, then waits for the session's shell prompt, which the attach's replay
+// redraws (or, if the shell has yet to print it, the live stream delivers).
+// Either way its arrival means the relay is attached and forwarding.
 func (e *tmEnv) attachRelay(id string) *term {
 	e.Helper()
 
-	tm := e.start("__attach", "--id", id)
+	tm := e.start()
+	tm.enter(id)
 	tm.must(testPrompt)
 
 	return tm
@@ -308,13 +342,23 @@ func (e *tmEnv) startShell(banner string) *term {
 func (e *tmEnv) startCmd(name string, args ...string) *term {
 	e.Helper()
 
+	return e.startIn("", nil, name, args...)
+}
+
+// startIn is startCmd run in directory dir ("" for this process's), with extra
+// added to the environment.
+func (e *tmEnv) startIn(dir string, extra []string, name string, args ...string) *term {
+	e.Helper()
+
 	pty, err := gopty.New()
 	e.E(err)
 	e.E(pty.Resize(ptyCols, ptyRows))
 	e.Cleanup(func() { _ = pty.Close() })
 
 	cmd := pty.Command(name, args...)
-	cmd.Env = e.env
+
+	cmd.Env = append(append([]string{}, e.env...), extra...)
+	cmd.Dir = dir
 	e.E(cmd.Start())
 
 	out := &safeBuilder{}

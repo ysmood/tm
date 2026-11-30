@@ -47,29 +47,46 @@ All session info is stored as plain files under a single directory (`~/.tm` by d
 override with the `TM_HOME` environment variable), one directory per session:
 
 ```
+~/.tm/server.lock                          # held by the running server
+~/.tm/server.log                           # the server's own diagnostics
 ~/.tm/namespaces/<namespace_id>/meta.json  # the namespace's name
-~/.tm/sessions/<session_id>/meta.json    # name, namespace id, shell, cwd, pid
-~/.tm/sessions/<session_id>/std.log      # the session's history: every line that scrolled off its screen
-~/.tm/sessions/<session_id>/worker.log   # the session's background process's own diagnostics
-~/.tm/sessions/<session_id>/worker.lock  # locked while the background process runs
+~/.tm/sessions/<session_id>/meta.json      # name, namespace id, shell, cwd, pid
+~/.tm/sessions/<session_id>/std.log        # the session's history: every line that scrolled off its screen
+~/.tm/sessions/<session_id>/worker.log     # the session's background process's own diagnostics
+~/.tm/sessions/<session_id>/worker.lock    # locked while the background process runs
 ```
 
-A session whose background process died without cleaning up (a crash, `kill -9`, a reboot) is
-removed the next time the menu opens. tm knows it is dead because its `worker.lock` is no longer
-locked — the OS drops the lock however the process ends — so this holds even when the old process
-id has since been reused by an unrelated process.
-
 Everything a session owns lives in its own directory, so a session is one self-contained thing
-to look at, copy, or delete. There is no database, so the session list loads near-instantly and
-any number of `tm` windows can read it at once with no locking. (The session's unix socket is
-the exception: it lives under `/tmp`, since socket paths have a short OS length limit.)
+to look at, copy, or delete. There is no database.
 
-There is also no client-server like tmux: each session runs as its own independent background
-process, so there is no shared server that can die and take all your sessions with it.
+When upgrading tm, stop its server first (`tm server --stop`, below). tm doesn't migrate this
+directory between versions, so if a new version can't read it, remove `~/.tm` and start fresh.
 
-The socket directory defaults to `/tmp/tm-<uid>` and can be moved with the `TM_RUNTIME`
-environment variable (say, onto a per-user runtime tmpfs). Every `tm` that talks to a session
-must resolve it to the same path, so set it in a shared profile rather than per command.
+### Server
+
+Like tmux, tm is a client and a server: `tm` is the client, and a background server, one per
+`TM_HOME`, keeps the session list and serves every `tm` you open. Unlike tmux, the shells don't
+live in the server. Each session runs in its own background process, its *worker*, so neither a
+server crash nor an upgrade kills your shells:
+
+- `tm` starts the server when it isn't running, so there is nothing to set up.
+- If the server crashes, every attached `tm` prints `[tm reconnecting…]`, starts a new one and
+  redraws its session where it was; a session's worker restarts it too, when no `tm` is around.
+  The new server takes the running sessions over.
+- `tm server --stop` stops the server, and only the server: the sessions keep running, an attached
+  `tm` prints `[tm server stopped]` and leaves, and the next `tm` starts a server again.
+- `tm server` runs the server in the foreground, for a launchd or systemd unit.
+
+A session whose worker died (a crash, `kill -9`, a reboot) is removed as soon as the server
+notices. tm knows it is dead because its `worker.lock` is no longer locked — the OS drops the lock
+however the process ends — so this holds even when the old process id has since been reused by an
+unrelated process.
+
+The server and the workers listen on unix sockets under `/tmp/tm-<uid>`, which must be a
+directory only you can open (tm refuses to use it otherwise). The server's socket is named after
+its home, so two `TM_HOME`s get a server each. Move the directory with the `TM_RUNTIME` environment
+variable (say, onto a per-user runtime tmpfs); every `tm` that talks to the same home must resolve
+it to the same path, so set it in a shared profile rather than per command.
 
 ### Rename a session
 

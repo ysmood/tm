@@ -1,0 +1,507 @@
+package client
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"sync"
+
+	"github.com/ysmood/tm/pkg/proto"
+)
+
+// Dialer opens a new stream to a server. The caller decides what that takes: a
+// local client dials its server's socket, starting the server first when none
+// answers; a server dials a remote namespace through its tunnel.
+type Dialer func() (net.Conn, error)
+
+// Subscriber is an API that pushes change events, so a menu can update live.
+type Subscriber interface {
+	// Events delivers an event whenever something the server holds changed. It
+	// coalesces: a reader that falls behind gets one pending event, which is all
+	// a refetch needs.
+	Events() <-chan proto.Event
+}
+
+// Client is the API spoken to a server over its streams: one long-lived rpc
+// stream for requests and events, and a new stream per attach or history.
+//
+// A lost rpc stream is reopened on the next request (and at once, when events
+// are subscribed to), through the dialer — so a client whose server crashed
+// gets a fresh one. A server that said Bye stopping is not reopened: every
+// request fails with that Bye from then on.
+type Client struct {
+	dial Dialer
+
+	mu      sync.Mutex
+	rpc     *rpcStream
+	host    string
+	events  chan proto.Event
+	stopped error
+}
+
+var (
+	_ API        = (*Client)(nil)
+	_ Subscriber = (*Client)(nil)
+)
+
+// Connect opens a client over dial and its rpc stream, so a server that can't
+// be reached, or that speaks another protocol, is reported at once.
+func Connect(dial Dialer) (*Client, error) {
+	c := &Client{dial: dial}
+
+	if _, err := c.stream(); err != nil {
+		return nil, err
+	}
+
+	return c, nil
+}
+
+// Close closes the client's rpc stream.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	r := c.rpc
+	c.rpc = nil
+	c.stopped = net.ErrClosed
+	c.mu.Unlock()
+
+	if r != nil {
+		return r.conn.Close()
+	}
+
+	return nil
+}
+
+// rpcStream is one rpc stream and the requests waiting on it.
+type rpcStream struct {
+	conn *proto.Conn
+
+	mu      sync.Mutex
+	nextID  uint64
+	pending map[uint64]chan proto.Reply
+	done    chan struct{}
+	err     error
+}
+
+// open opens a stream of the given kind, through its Hello and Welcome.
+func (c *Client) open(kind string) (*proto.Conn, proto.Welcome, error) {
+	nc, err := c.dial()
+	if err != nil {
+		return nil, proto.Welcome{}, err
+	}
+
+	pc := proto.NewConn(nc)
+
+	w, err := proto.Open(pc, proto.Hello{Proto: proto.Version, Kind: kind}, "server")
+	if err != nil {
+		_ = pc.Close()
+
+		return nil, proto.Welcome{}, err
+	}
+
+	return pc, w, nil
+}
+
+// stream returns the rpc stream, opening one when there is none or it was lost.
+func (c *Client) stream() (*rpcStream, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.stopped != nil {
+		return nil, c.stopped
+	}
+
+	if c.rpc != nil {
+		select {
+		case <-c.rpc.done:
+		default:
+			return c.rpc, nil
+		}
+	}
+
+	pc, w, err := c.open(proto.KindRPC)
+	if err != nil {
+		return nil, err
+	}
+
+	pc.KeepAlive(proto.PingEvery, proto.PingTimeout)
+
+	r := &rpcStream{conn: pc, pending: map[uint64]chan proto.Reply{}, done: make(chan struct{})}
+	c.rpc, c.host = r, w.Host
+
+	go c.readLoop(r)
+
+	if c.events != nil {
+		_, _ = r.send(proto.OpSubscribe, proto.Args{})
+	}
+
+	return r, nil
+}
+
+// readLoop delivers the rpc stream's replies and events until it ends.
+func (c *Client) readLoop(r *rpcStream) {
+	for {
+		mt, payload, err := r.conn.Read()
+		if err != nil {
+			r.fail(err)
+			c.lost()
+
+			return
+		}
+
+		switch mt {
+		case proto.MsgReply:
+			var rep proto.Reply
+			if json.Unmarshal(payload, &rep) == nil {
+				r.deliver(rep)
+			}
+		case proto.MsgEvent:
+			var ev proto.Event
+			if json.Unmarshal(payload, &ev) == nil {
+				c.push(ev)
+			}
+		case proto.MsgBye:
+			bye := &proto.ByeError{Reason: string(payload)}
+			r.fail(bye)
+
+			if bye.Reason == proto.ByeStopping {
+				c.mu.Lock()
+				c.stopped = bye
+				c.mu.Unlock()
+			}
+
+			c.push(proto.Event{Kind: proto.EventBye, Reason: bye.Reason})
+
+			_ = r.conn.Close()
+
+			return
+		}
+	}
+}
+
+// lost reopens the rpc stream of a client that subscribed to events, so they
+// keep coming once a crashed server is back. A request does the same on its own.
+func (c *Client) lost() {
+	c.mu.Lock()
+	subscribed := c.events != nil && c.stopped == nil
+	c.mu.Unlock()
+
+	if subscribed {
+		go func() {
+			if _, err := c.stream(); err == nil {
+				c.push(proto.Event{Kind: proto.EventSessions})
+			}
+		}()
+	}
+}
+
+// push delivers ev to the events channel without blocking: one pending event is
+// all a refetch needs.
+func (c *Client) push(ev proto.Event) {
+	c.mu.Lock()
+	ch := c.events
+	c.mu.Unlock()
+
+	if ch == nil {
+		return
+	}
+
+	select {
+	case ch <- ev:
+	default:
+	}
+}
+
+// Events subscribes to the server's change events.
+func (c *Client) Events() <-chan proto.Event {
+	c.mu.Lock()
+	if c.events != nil {
+		ch := c.events
+		c.mu.Unlock()
+
+		return ch
+	}
+
+	c.events = make(chan proto.Event, 1)
+	ch, r := c.events, c.rpc
+	c.mu.Unlock()
+
+	if r != nil {
+		_, _ = r.send(proto.OpSubscribe, proto.Args{})
+	}
+
+	return ch
+}
+
+// send writes a request without waiting for its reply, returning the channel
+// the reply arrives on.
+func (r *rpcStream) send(op string, args proto.Args) (chan proto.Reply, error) {
+	a, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if r.err != nil {
+		r.mu.Unlock()
+
+		return nil, r.err
+	}
+
+	r.nextID++
+	id := r.nextID
+	ch := make(chan proto.Reply, 1)
+	r.pending[id] = ch
+	r.mu.Unlock()
+
+	data, err := json.Marshal(proto.Request{ID: id, Op: op, Args: a})
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.conn.Write(proto.MsgRequest, data); err != nil {
+		r.fail(err)
+
+		return nil, err
+	}
+
+	return ch, nil
+}
+
+func (r *rpcStream) deliver(rep proto.Reply) {
+	r.mu.Lock()
+	ch := r.pending[rep.ID]
+	delete(r.pending, rep.ID)
+	r.mu.Unlock()
+
+	if ch != nil {
+		ch <- rep
+	}
+}
+
+// fail ends the stream with err, failing every request still waiting.
+func (r *rpcStream) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.err != nil {
+		return
+	}
+
+	if errors.Is(err, io.EOF) {
+		err = errors.New("lost the connection to the tm server")
+	}
+
+	r.err = err
+	close(r.done)
+}
+
+// call makes one rpc request and decodes its result into out (when not nil).
+func (c *Client) call(op string, args proto.Args, out any) error {
+	r, err := c.stream()
+	if err != nil {
+		return err
+	}
+
+	ch, err := r.send(op, args)
+	if err != nil {
+		return err
+	}
+
+	select {
+	case rep := <-ch:
+		if rep.Error != "" {
+			return &proto.RemoteError{Msg: rep.Error}
+		}
+
+		if out != nil && len(rep.Result) > 0 {
+			return json.Unmarshal(rep.Result, out)
+		}
+
+		return nil
+	case <-r.done:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+
+		return r.err
+	}
+}
+
+// Host is the name of the machine the server runs on.
+func (c *Client) Host() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.host
+}
+
+// Namespaces lists every namespace, local and remote.
+func (c *Client) Namespaces() ([]proto.Namespace, error) {
+	var out []proto.Namespace
+
+	return out, c.call(proto.OpNamespacesList, proto.Args{}, &out)
+}
+
+// CreateNamespace makes a new, empty local namespace.
+func (c *Client) CreateNamespace(name string) (proto.Namespace, error) {
+	var out proto.Namespace
+
+	return out, c.call(proto.OpNamespacesCreate, proto.Args{Name: name}, &out)
+}
+
+// RenameNamespace renames a namespace on the server that hosts it.
+func (c *Client) RenameNamespace(id, name string) error {
+	return c.call(proto.OpNamespacesRename, proto.Args{ID: id, Name: name}, nil)
+}
+
+// DropNamespace drops a namespace.
+func (c *Client) DropNamespace(id string) error {
+	return c.call(proto.OpNamespacesDrop, proto.Args{ID: id}, nil)
+}
+
+// Sessions lists the sessions in namespace ns.
+func (c *Client) Sessions(ns string) ([]proto.Session, error) {
+	var out []proto.Session
+
+	return out, c.call(proto.OpSessionsList, proto.Args{NS: ns}, &out)
+}
+
+// Session looks one session up.
+func (c *Client) Session(ns, id string) (proto.Session, error) {
+	var out proto.Session
+
+	return out, c.call(proto.OpSessionsGet, proto.Args{NS: ns, ID: id}, &out)
+}
+
+// ProposeName suggests a unique name for a new session in ns started in cwd.
+func (c *Client) ProposeName(ns, cwd string) (string, error) {
+	var out string
+
+	return out, c.call(proto.OpSessionsPropose, proto.Args{NS: ns, Cwd: cwd}, &out)
+}
+
+// CreateSession starts a new session.
+func (c *Client) CreateSession(req proto.CreateSession) (proto.Session, error) {
+	var out proto.Session
+
+	return out, c.call(proto.OpSessionsCreate, proto.Args{Create: &req}, &out)
+}
+
+// RenameSession changes a session's name.
+func (c *Client) RenameSession(ns, id, name string) error {
+	return c.call(proto.OpSessionsRename, proto.Args{NS: ns, ID: id, Name: name}, nil)
+}
+
+// KillSession ends a session.
+func (c *Client) KillSession(ns, id string) error {
+	return c.call(proto.OpSessionsKill, proto.Args{NS: ns, ID: id}, nil)
+}
+
+// ClearHistory wipes a session's recorded history.
+func (c *Client) ClearHistory(ns, id string) error {
+	return c.call(proto.OpSessionsClear, proto.Args{NS: ns, ID: id}, nil)
+}
+
+// SwitchSession asks the relay attached to session from to move to the target.
+func (c *Client) SwitchSession(from string, to proto.SwitchTarget) error {
+	return c.call(proto.OpSessionsSwitch, proto.Args{ID: from, Target: &to}, nil)
+}
+
+// Reap removes the sessions whose process has died and reports how many.
+func (c *Client) Reap() (int, error) {
+	var n int
+
+	return n, c.call(proto.OpSessionsReap, proto.Args{}, &n)
+}
+
+// Status is what /status shows, with the rows of namespace ns.
+func (c *Client) Status(ns string) (proto.Status, error) {
+	var out proto.Status
+
+	return out, c.call(proto.OpStatus, proto.Args{NS: ns}, &out)
+}
+
+// StopServer asks the server to stop. Its workers, and their shells, keep
+// running.
+func (c *Client) StopServer() error {
+	return c.call(proto.OpServerStop, proto.Args{}, nil)
+}
+
+// Attach opens an attach stream to a session. The stream is kept alive from
+// this end (see proto.Conn.KeepAlive), as the worker at the other end does.
+func (c *Client) Attach(ns, id string, att proto.Attach) (*proto.Conn, error) {
+	pc, _, err := c.open(proto.KindAttach)
+	if err != nil {
+		return nil, err
+	}
+
+	att.NS, att.ID = ns, id
+
+	if err := pc.Write(proto.MsgAttach, att.Encode()); err != nil {
+		_ = pc.Close()
+
+		return nil, err
+	}
+
+	if err := proto.ReadOK(pc); err != nil {
+		_ = pc.Close()
+
+		return nil, err
+	}
+
+	pc.KeepAlive(proto.PingEvery, proto.PingTimeout)
+
+	return pc, nil
+}
+
+// History opens a session's recorded history.
+func (c *Client) History(ns, id string) (io.ReadCloser, error) {
+	pc, _, err := c.open(proto.KindHistory)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := pc.Write(proto.MsgHistory, proto.Ref{NS: ns, ID: id}.Encode()); err != nil {
+		_ = pc.Close()
+
+		return nil, err
+	}
+
+	if err := proto.ReadOK(pc); err != nil {
+		_ = pc.Close()
+
+		return nil, err
+	}
+
+	return &frameReader{conn: pc}, nil
+}
+
+// frameReader reads the Output frames of a stream as one byte stream, ending
+// when the stream closes.
+type frameReader struct {
+	conn *proto.Conn
+	buf  []byte
+}
+
+func (f *frameReader) Read(p []byte) (int, error) {
+	for len(f.buf) == 0 {
+		mt, payload, err := f.conn.Read()
+		if err != nil {
+			return 0, io.EOF
+		}
+
+		switch mt {
+		case proto.MsgOutput:
+			f.buf = payload
+		case proto.MsgError:
+			return 0, &proto.RemoteError{Msg: string(payload)}
+		}
+	}
+
+	n := copy(p, f.buf)
+	f.buf = f.buf[n:]
+
+	return n, nil
+}
+
+func (f *frameReader) Close() error { return f.conn.Close() }

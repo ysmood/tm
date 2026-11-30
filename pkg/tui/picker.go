@@ -183,6 +183,18 @@ func (p *picker) setItems(items []pickerItem) {
 	p.refilter()
 }
 
+// refresh swaps in a fresh set of rows — the same list, refetched — keeping the
+// query typed so far and, as far as it still exists, the cursor's row.
+func (p *picker) refresh(items []pickerItem) {
+	cur := p.list.Index()
+	p.all = items
+	p.refilter()
+
+	if n := len(p.list.Items()); n > 0 {
+		p.list.Select(min(cur, n-1))
+	}
+}
+
 // setExtra installs a hook that contributes query-dependent rows after the
 // ranked matches (see picker.extra). Call it after setItems.
 func (p *picker) setExtra(fn func(query string) []pickerItem) {

@@ -12,8 +12,6 @@ import (
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/proto"
-	"github.com/ysmood/tm/pkg/server"
-	"github.com/ysmood/tm/pkg/store"
 	"github.com/ysmood/tm/pkg/tui"
 )
 
@@ -21,10 +19,12 @@ import (
 // owns the terminal and runs the menu loop (runMenu); launched from inside a
 // session's shell it instead drives that session's existing relay (runInSession).
 func Run() error {
-	api, err := openAPI()
+	api, err := connect()
 	if err != nil {
 		return err
 	}
+
+	defer func() { _ = api.Close() }()
 
 	// Inside a session this tm has no relay of its own: picking a session hands the
 	// outer relay over via the worker, so there is no menu/relay loop to run here.
@@ -33,24 +33,6 @@ func Run() error {
 	}
 
 	return runMenu(api)
-}
-
-// openAPI opens tm's API for this process: the server core, run in-process
-// over the store this environment points at.
-func openAPI() (client.API, error) {
-	st, err := store.Open()
-	if err != nil {
-		return nil, err
-	}
-
-	// Session workers run this same tm binary, re-executed with the hidden
-	// __worker subcommand (see server.Spawn).
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-
-	return server.NewCore(st, exe), nil
 }
 
 // origin is where this tm was started: what a session it creates starts from.
@@ -158,20 +140,11 @@ func runMenu(api client.API) error {
 			cur.curName = sessionName(api, cur.curNS, cur.curID)
 		}
 
-		// /kill-session aimed at the session this menu sits over: handled before
-		// pickTarget since it is neither an attach nor a plain way out — the session
-		// (and whatever of it is on this screen) is being ended deliberately.
-		if res.Action == tui.ActionKillCurrent {
-			cur = killCurrentSession(api, cur)
+		if next, handled, leave := menuAction(api, res, cur); leave {
+			return nil
+		} else if handled {
+			cur = next
 			status, cur.status = cur.status, ""
-
-			continue
-		}
-
-		// /history pages a session's log in less, then reopens the menu with the
-		// same framing (the session this menu sits over is untouched).
-		if res.Action == tui.ActionHistory {
-			status = viewSessionHistory(api, res.NS, res.ID)
 
 			continue
 		}
@@ -203,6 +176,37 @@ func runMenu(api client.API) error {
 		cur = next
 		status, cur.status = cur.status, ""
 	}
+}
+
+// menuAction carries out the menu results that are neither an attach nor a
+// plain way out, returning the menu's next framing; handled=false leaves res to
+// the caller, and leave=true means leave tm.
+func menuAction(api client.API, res tui.Result, cur menuState) (next menuState, handled, leave bool) {
+	switch res.Action {
+	case tui.ActionKillCurrent:
+		// /kill-session aimed at the session this menu sits over: neither an attach
+		// nor a plain way out — the session (and whatever of it is on this screen)
+		// is being ended deliberately.
+		return killCurrentSession(api, cur), true, false
+	case tui.ActionServerStopped:
+		// The server was stopped while the menu was open: nothing restarts it
+		// until tm runs again, so leave.
+		if cur.curID != "" {
+			_, _ = os.Stdout.Write(attach.RestoreFor(cur.curAlt))
+		}
+
+		_, _ = os.Stdout.Write(attach.ServerStoppedNotice())
+
+		return cur, true, true
+	case tui.ActionHistory:
+		// /history pages a session's log in less, then reopens the menu with the
+		// same framing (the session this menu sits over is untouched).
+		cur.status = viewSessionHistory(api, res.NS, res.ID)
+
+		return cur, true, false
+	}
+
+	return cur, false, false
 }
 
 // relayTo runs the relay on session targetNS/targetID, moving to it from cur
@@ -256,6 +260,10 @@ func afterRelay(
 		}, false
 	case outcome == attach.OutcomeSessionExited:
 		return menuState{}, false
+	case outcome == attach.OutcomeServerStopped:
+		_, _ = os.Stdout.Write(attach.ServerStoppedNotice())
+
+		return menuState{}, true
 	default:
 		return menuState{}, true
 	}
@@ -616,18 +624,4 @@ func reapNoun(n int) string {
 	}
 
 	return strconv.Itoa(n) + " unreachable sessions"
-}
-
-// RunAttach is the entrypoint for the hidden `tm __attach` subcommand. It runs a
-// bare relay with no menu loop, so the menu key just ends it (like the old
-// detach); the full menu-on-Ctrl-\ flow lives in Run/runMenu.
-func RunAttach(id string) error {
-	api, err := openAPI()
-	if err != nil {
-		return err
-	}
-
-	_, _, err = attach.Run(api, "", id, attach.Options{Replay: true})
-
-	return err
 }

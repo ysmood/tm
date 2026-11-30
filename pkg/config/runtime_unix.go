@@ -3,9 +3,11 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 )
 
 // defaultRuntime returns a short per-user directory for transient sockets:
@@ -26,4 +28,35 @@ func defaultRuntime() string {
 	}
 
 	return filepath.Join("/tmp", "tm-"+strconv.Itoa(os.Getuid()))
+}
+
+// CheckRuntime makes sure the socket directory is safe to listen and dial in,
+// creating it if it is missing: it must be a real directory — not a symlink —
+// owned by the current user, with mode 0700. The server's socket has a
+// guessable name under /tmp, so another user must not be able to plant one
+// where tm would dial it. tmux checks /tmp/tmux-<uid> the same way.
+func (p Paths) CheckRuntime() error {
+	dir := p.sock()
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+
+	switch {
+	case !info.IsDir():
+		return fmt.Errorf("runtime directory %s is not a directory", dir)
+	case !ok || int(st.Uid) != os.Getuid():
+		return fmt.Errorf("runtime directory %s is not owned by you", dir)
+	case info.Mode().Perm() != 0o700:
+		return fmt.Errorf("runtime directory %s has mode %#o, want 0700", dir, info.Mode().Perm())
+	}
+
+	return nil
 }

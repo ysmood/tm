@@ -17,6 +17,9 @@ type Session struct {
 	Shell     string    `json:"shell"`
 	Cwd       string    `json:"cwd"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Incompatible marks a session whose worker speaks another worker protocol:
+	// an older tm started it, so it can only be killed.
+	Incompatible bool `json:"incompatible,omitempty"`
 }
 
 // Namespace groups sessions. Its id is a UUID that stays the same on every
@@ -51,6 +54,8 @@ func (n Namespace) IsRemote() bool { return n.Remote != nil }
 // Shell when they are set — a local client sends its own, so the session looks
 // like it was started from the terminal that created it.
 type CreateSession struct {
+	// ID picks the new session's id; empty, the server makes a random one.
+	ID    string   `json:"id,omitempty"`
 	NS    string   `json:"ns"`
 	Name  string   `json:"name"`
 	Cwd   string   `json:"cwd,omitempty"`
@@ -72,6 +77,10 @@ type Status struct {
 	Sockets string `json:"sockets"`
 	// Rows are the sessions of the namespace asked about.
 	Rows []StatusRow `json:"rows"`
+
+	// ServerPID and ServerStarted are the server process's id and start time.
+	ServerPID     int       `json:"serverPid,omitempty"`
+	ServerStarted time.Time `json:"serverStarted"`
 }
 
 // StatusRow is one session in the /status table.
