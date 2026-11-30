@@ -1,6 +1,6 @@
 module github.com/ysmood/tm
 
-go 1.27.0
+go 1.27
 
 require (
 	charm.land/bubbles/v2 v2.1.0
