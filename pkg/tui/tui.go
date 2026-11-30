@@ -25,34 +25,17 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/attach"
-	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/proto"
 )
 
-// Controller performs the side effects the menu needs but can't do itself
-// (spawning processes). It is implemented by package app.
-//
-// The menu does not run the relay or perform the switch itself: it records what
-// the user chose (see Result) and quits, and app.Run carries it out once the menu
-// has torn down. So attaching, switching and reaping live in app.Run, not here.
-type Controller interface {
-	// CreateAndSpawn creates a session in ns and starts its daemon, returning its id.
-	CreateAndSpawn(ns, name string) (string, error)
-	// CurrentSession returns the id and name of the session this tm is running
-	// inside (when launched from a session's shell), or "", "" if not in a session.
-	// The id lets the menu hide the current session from the attach list (you are
-	// already in it); the name is shown in the header as a nesting hint, and its
-	// presence decides whether a pick attaches or switches (see Result).
-	CurrentSession() (id, name string)
-	// DefaultSessionName proposes a unique default name for a new session in ns.
-	DefaultSessionName(ns string) string
-	// KillSession ends the session with the given id: its daemon terminates the
-	// shell and removes the session's files. A session whose daemon is unreachable
-	// (already dead) is removed from the store directly.
-	KillSession(id string) error
-	// ClearHistory wipes the session's recorded history — its daemon truncates the
-	// log file it records to — so nothing of it can leak through a later replay.
-	// The session keeps running.
-	ClearHistory(id string) error
+// Origin is where the client running the menu was started: the directory,
+// environment and shell a session it creates starts from, so the session looks
+// like it was started from that terminal.
+type Origin struct {
+	Cwd   string
+	Env   []string
+	Shell string
 }
 
 // Action is what the user resolved the menu to when it exited; app.Run carries
@@ -94,9 +77,11 @@ const (
 	ActionHistory
 )
 
-// Result is the menu's outcome: what to do, and which session it applies to.
+// Result is the menu's outcome: what to do, and which session it applies to —
+// its namespace and id.
 type Result struct {
 	Action Action
+	NS     string
 	ID     string
 }
 
@@ -164,7 +149,7 @@ func cmdForKey(key string) (cmdID, bool) {
 type menuPayload struct {
 	isCmd bool
 	cmdID cmdID
-	sess  store.Session
+	sess  proto.Session
 }
 
 // nsPayload is the data attached to a row of a namespace chooser: the
@@ -179,9 +164,9 @@ type newNamespacePayload struct{ name string }
 
 // sessPayload is the data attached to a row of any session chooser — rename,
 // kill, clear history, history (see showSessions): the session the command acts
-// on, and its name, which prefills the rename prompt and names the session in
-// the notice printed afterwards.
-type sessPayload struct{ id, name string }
+// on (its namespace and id), and its name, which prefills the rename prompt and
+// names the session in the notice printed afterwards.
+type sessPayload struct{ ns, id, name string }
 
 // currentHint marks the session this menu is framed inside in choosers that
 // keep it (rename, kill, clear history), so it reads apart from the others —
@@ -222,13 +207,15 @@ const (
 
 // Model is the Bubble Tea menu model.
 type Model struct {
-	st   *store.Store
-	ctrl Controller
+	api    client.API
+	origin Origin
 	// ns is the id of the namespace the menu is filtered to, or
-	// store.AllNamespaces for every session.
+	// proto.AllNamespaces for every session.
 	ns string
-	// nsNames maps each namespace's id to the label it is shown with (see
-	// store.DisplayNames), refreshed whenever the lists are rebuilt.
+	// nsList is every namespace, and nsNames maps each one's id to the label it
+	// is shown with (see client.DisplayNames). Both are refreshed whenever the
+	// lists are rebuilt.
+	nsList  []proto.Namespace
 	nsNames map[string]string
 
 	// curSession is the name of the session this tm is running inside, or "" when
@@ -246,6 +233,7 @@ type Model struct {
 	input        textarea.Model
 	inputPurpose inputPurpose
 
+	pendingNS string // the namespace of the session awaiting a new name
 	pendingID string // session (or namespace) awaiting a new name
 	// pendingName is that session's name as the rename prompt opened, kept so the
 	// notice printed afterwards can name both sides of the change.
@@ -287,16 +275,10 @@ const (
 	minBoxWidth = 24
 )
 
-// New builds the menu model over a store and controller.
-func New(st *store.Store, ctrl Controller) Model {
-	m := Model{st: st, ctrl: ctrl, input: newInput("> "), pick: newPicker()}
-	if def, err := st.EnsureDefaultNamespace(); err == nil {
-		m.ns = def.ID
-	} else {
-		m.status = err.Error()
-	}
-
-	m.curSessionID, m.curSession = ctrl.CurrentSession()
+// New builds the menu model over api. It opens in the default namespace.
+func New(api client.API) Model {
+	m := Model{api: api, input: newInput("> "), pick: newPicker()}
+	m.ns = m.defaultNamespace()
 	m.home, _ = os.UserHomeDir()
 	m.setWidth(80) // a sane default until the first WindowSizeMsg
 	m.showMenu()
@@ -422,7 +404,7 @@ func (m Model) Init() tea.Cmd { return nil }
 func (m *Model) menuItems() []pickerItem {
 	items := make([]pickerItem, 0, len(palette)+8)
 
-	sessions, _ := m.st.ListByNamespace(m.ns)
+	sessions, _ := m.api.Sessions(m.ns)
 	for _, s := range sessions {
 		if s.ID == m.curSessionID {
 			continue
@@ -471,8 +453,8 @@ func (m *Model) menuItems() []pickerItem {
 // sessionLabel is how a session reads as a list row: its name, carrying its
 // namespace in the "*" (all sessions) view where names from different namespaces
 // sit side by side.
-func (m *Model) sessionLabel(s store.Session) string {
-	if m.ns == store.AllNamespaces {
+func (m *Model) sessionLabel(s proto.Session) string {
+	if m.ns == proto.AllNamespaces {
 		return s.Name + "  (" + m.nsLabel(s.Namespace) + ")"
 	}
 
@@ -480,9 +462,14 @@ func (m *Model) sessionLabel(s store.Session) string {
 }
 
 // namespaces lists every namespace, refreshing the labels they are shown with.
-func (m *Model) namespaces() []store.Namespace {
-	list, _ := m.st.ListNamespaces()
-	m.nsNames = store.DisplayNames(list, store.HostName())
+func (m *Model) namespaces() []proto.Namespace {
+	list, err := m.api.Namespaces()
+	if err != nil {
+		m.status = err.Error()
+	}
+
+	m.nsList = list
+	m.nsNames = client.DisplayNames(list, m.api.Host())
 
 	return list
 }
@@ -490,7 +477,7 @@ func (m *Model) namespaces() []store.Namespace {
 // nsLabel is how the namespace with the given id is shown: its display name, "*"
 // for the all-sessions view, or the id itself when it is unknown.
 func (m *Model) nsLabel(id string) string {
-	if id == store.AllNamespaces {
+	if id == proto.AllNamespaces {
 		return id
 	}
 
@@ -507,7 +494,7 @@ func (m *Model) nsLabel(id string) string {
 
 // sessionDir is the directory a session's row shows after its name: where the
 // session was started, with the home directory abbreviated to "~".
-func (m *Model) sessionDir(s store.Session) string {
+func (m *Model) sessionDir(s proto.Session) string {
 	if m.home == "" {
 		return s.Cwd
 	}
@@ -547,7 +534,7 @@ func (m *Model) showMenu() {
 // It reports false when the namespace holds no sessions, so the caller says so
 // rather than opening an empty picker.
 func (m *Model) showSessions(p pickPurpose) bool {
-	sessions, _ := m.st.ListByNamespace(m.ns)
+	sessions, _ := m.api.Sessions(m.ns)
 	if len(sessions) == 0 {
 		return false
 	}
@@ -559,7 +546,7 @@ func (m *Model) showSessions(p pickPurpose) bool {
 			label:   m.sessionLabel(s),
 			text:    s.Name,
 			desc:    m.sessionDir(s),
-			payload: sessPayload{id: s.ID, name: s.Name},
+			payload: sessPayload{ns: s.Namespace, id: s.ID, name: s.Name},
 		}
 		if s.ID == m.curSessionID {
 			item.hint = currentHint
@@ -586,7 +573,7 @@ func (m *Model) showNamespaces(p pickPurpose) {
 	if p == pickUseNamespace {
 		items = append(items, pickerItem{
 			label: "* (all sessions)", text: "* all sessions",
-			payload: nsPayload{id: store.AllNamespaces, label: store.AllNamespaces},
+			payload: nsPayload{id: proto.AllNamespaces, label: proto.AllNamespaces},
 		})
 	}
 
@@ -667,13 +654,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // session's relay; otherwise it attaches a relay on this terminal. Either way the
 // session's last window of output is replayed on arrival — there is no history to
 // choose from, so picking a session is one keypress.
-func (m Model) attach(id string) (Model, tea.Cmd) {
+func (m Model) attach(ns, id string) (Model, tea.Cmd) {
 	action := ActionAttach
 	if m.curSession != "" {
 		action = ActionSwitch
 	}
 
-	m.result = Result{Action: action, ID: id}
+	m.result = Result{Action: action, NS: ns, ID: id}
 	m.quit = true
 
 	return m, tea.Quit
@@ -723,13 +710,19 @@ func (m Model) WithNamespace(ns string) Model {
 	return m
 }
 
-// WithCurrentSession frames the menu as running inside the given session even
-// when this tm was not launched from that session's shell. app.Run uses it when
-// Ctrl-\ reopens the menu from the relay: that process has no $TM_SESSION, so the
-// in-session framing — the header hint, hiding the current session from the list,
-// and esc meaning "back to it" — has to be set explicitly from the session the
-// relay is attached to.
-func (m Model) WithCurrentSession(id, name string) Model {
+// WithOrigin records where the client running the menu was started, which is
+// what a session it creates starts from.
+func (m Model) WithOrigin(o Origin) Model {
+	m.origin = o
+
+	return m
+}
+
+// WithCurrentSession frames the menu as running inside the given session (in
+// namespace ns): the header hint, hiding the current session from the list, and
+// esc meaning "back to it". app.Run sets it for a tm launched from a session's
+// shell ($TM_SESSION), and when Ctrl-\ reopens the menu from the relay.
+func (m Model) WithCurrentSession(ns, id, name string) Model {
 	m.curSessionID = id
 	m.curSession = name
 
@@ -737,8 +730,8 @@ func (m Model) WithCurrentSession(id, name string) Model {
 	// menu reopened over a session (Ctrl-\) runs in a top-level tm process with no
 	// TM_NAMESPACE of its own, so without this it would revert to the default
 	// namespace even when the session lives in another one.
-	if s, err := m.st.GetSession(id); err == nil && s.Namespace != "" {
-		m.ns = s.Namespace
+	if ns != "" {
+		m.ns = ns
 	}
 
 	m.showMenu() // rebuild the list so the current session drops out of it
@@ -833,7 +826,7 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 	switch m.pickFor {
 	case pickRenameSession:
-		m.pendingID, m.pendingName = p.id, p.name
+		m.pendingNS, m.pendingID, m.pendingName = p.ns, p.id, p.name
 		m.enterInput(inputRenameSession, "Rename session:", p.name)
 	case pickKillSession:
 		return m.killSession(p)
@@ -876,12 +869,17 @@ func (m *Model) openChooser(p pickPurpose, emptyMsg string) {
 
 func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 	if !p.isCmd {
-		return m.attach(p.sess.ID)
+		return m.attach(p.sess.Namespace, p.sess.ID)
 	}
 
 	switch p.cmdID {
 	case cmdNewSession:
-		m.enterInput(inputNewSession, "New session name:", m.ctrl.DefaultSessionName(m.targetNamespace()))
+		name, err := m.api.ProposeName(m.targetNamespace(), m.origin.Cwd)
+		if err != nil {
+			m.status = err.Error()
+		}
+
+		m.enterInput(inputNewSession, "New session name:", name)
 	case cmdRenameSession:
 		// Each of these opens a chooser to pick the session to act on first (a
 		// rename then prompts for the name), or notes there is nothing to pick.
@@ -935,13 +933,13 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 // with ActionKillCurrent and app.Run tears the relay down around the kill.
 func (m Model) killSession(p sessPayload) (tea.Model, tea.Cmd) {
 	if p.id == m.curSessionID {
-		m.result = Result{Action: ActionKillCurrent, ID: p.id}
+		m.result = Result{Action: ActionKillCurrent, NS: p.ns, ID: p.id}
 		m.quit = true
 
 		return m, tea.Quit
 	}
 
-	if err := m.ctrl.KillSession(p.id); err != nil {
+	if err := m.api.KillSession(p.ns, p.id); err != nil {
 		m.status = "failed to kill session: " + err.Error()
 		m.showMenu()
 
@@ -961,7 +959,7 @@ func (m Model) killSession(p sessPayload) (tea.Model, tea.Cmd) {
 // inline: the menu returns to the main list and the wipe is printed above it,
 // where it stays in the scrollback.
 func (m Model) clearHistory(p sessPayload) (tea.Model, tea.Cmd) {
-	if err := m.ctrl.ClearHistory(p.id); err != nil {
+	if err := m.api.ClearHistory(p.ns, p.id); err != nil {
 		m.status = "failed to clear history: " + err.Error()
 		m.showMenu()
 
@@ -978,7 +976,7 @@ func (m Model) clearHistory(p sessPayload) (tea.Model, tea.Cmd) {
 // Like attach it does no work here: the pager takes over the whole terminal, so
 // it can only run after Bubble Tea has released it (see ActionHistory).
 func (m Model) viewHistory(p sessPayload) (tea.Model, tea.Cmd) {
-	m.result = Result{Action: ActionHistory, ID: p.id}
+	m.result = Result{Action: ActionHistory, NS: p.ns, ID: p.id}
 	m.quit = true
 
 	return m, tea.Quit
@@ -988,7 +986,7 @@ func (m Model) viewHistory(p sessPayload) (tea.Model, tea.Cmd) {
 // /use-namespace picker's create row (choosing a typed name no namespace has
 // yet), so creating and switching are one step.
 func (m Model) createNamespace(name string) (tea.Model, tea.Cmd) {
-	if ns, err := m.st.CreateNamespace(name); err != nil {
+	if ns, err := m.api.CreateNamespace(name); err != nil {
 		m.status = err.Error()
 	} else {
 		m.ns = ns.ID
@@ -1001,7 +999,7 @@ func (m Model) createNamespace(name string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) dropNamespace(p nsPayload) (tea.Model, tea.Cmd) {
-	if err := m.st.DeleteNamespace(p.id); err != nil {
+	if err := m.api.DropNamespace(p.id); err != nil {
 		m.status = err.Error()
 	} else {
 		if m.ns == p.id {
@@ -1019,20 +1017,18 @@ func (m Model) dropNamespace(p nsPayload) (tea.Model, tea.Cmd) {
 // nsName is the bare name of the namespace with the given id (what a rename
 // starts from), or "" when it is unknown.
 func (m Model) nsName(id string) string {
-	ns, err := m.st.GetNamespace(id)
-	if err != nil {
-		return ""
+	for _, n := range m.nsList {
+		if n.ID == id {
+			return n.Name
+		}
 	}
 
-	return ns.Name
+	return ""
 }
 
 // defaultNamespace is the id of the namespace tm starts in.
-func (m Model) defaultNamespace() string {
-	def, err := m.st.EnsureDefaultNamespace()
-	if err != nil {
-		return ""
-	}
+func (m *Model) defaultNamespace() string {
+	def, _ := client.DefaultNamespace(m.namespaces())
 
 	return def.ID
 }
@@ -1040,7 +1036,7 @@ func (m Model) defaultNamespace() string {
 // targetNamespace is the namespace new sessions land in; "*" is a view, so new
 // sessions there default to the default namespace.
 func (m Model) targetNamespace() string {
-	if m.ns == store.AllNamespaces {
+	if m.ns == proto.AllNamespaces {
 		return m.defaultNamespace()
 	}
 
@@ -1099,7 +1095,10 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 		// Spawn synchronously and attach in the same step, so the menu tears down
 		// straight from the name prompt to the new session — no intermediate frame.
 		// Bubble Tea is mid-update here, so it never repaints the menu in between.
-		id, err := m.ctrl.CreateAndSpawn(m.targetNamespace(), val)
+		sess, err := m.api.CreateSession(proto.CreateSession{
+			NS: m.targetNamespace(), Name: val,
+			Cwd: m.origin.Cwd, Env: m.origin.Env, Shell: m.origin.Shell,
+		})
 		if err != nil {
 			m.status = "failed to start session: " + err.Error()
 			m.showMenu()
@@ -1114,12 +1113,12 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 		// never sent, and the new session opens to a blank screen until the user
 		// presses Enter. A brand-new session's window is just that prompt, so the
 		// replay shows nothing more.
-		return m.attach(id)
+		return m.attach(sess.Namespace, sess.ID)
 	case inputRenameSession:
 		// A rejected name (empty, or one a sibling session already holds) leaves the
 		// prompt open with the typed text intact — the header carries the reason — so
 		// the user can edit it rather than start over; esc backs out.
-		if err := m.st.RenameSession(m.pendingID, val); err != nil {
+		if err := m.api.RenameSession(m.pendingNS, m.pendingID, val); err != nil {
 			m.status = err.Error()
 
 			return m, nil
@@ -1150,7 +1149,7 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 // A rejected name keeps the prompt open with the reason in the header, as a
 // session rename does.
 func (m Model) renameNamespace(val string) (tea.Model, tea.Cmd) {
-	if err := m.st.RenameNamespace(m.pendingID, val); err != nil {
+	if err := m.api.RenameNamespace(m.pendingID, val); err != nil {
 		m.status = err.Error()
 
 		return m, nil

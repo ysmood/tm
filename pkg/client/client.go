@@ -1,0 +1,75 @@
+// Package client is the API every tm client — the menu, the relay — uses to
+// reach tm: namespaces, sessions, and the streams that attach to a session or
+// page its history. A client never touches tm's files or a session's socket
+// itself; whatever implements API does that on its behalf.
+//
+// Sessions are addressed by their namespace and id together, since a namespace
+// may live on another machine.
+package client
+
+import (
+	"io"
+
+	"github.com/ysmood/tm/pkg/proto"
+)
+
+// API is everything a client can ask of tm.
+type API interface {
+	NamespaceAPI
+	SessionAPI
+	StreamAPI
+}
+
+// NamespaceAPI manages namespaces.
+type NamespaceAPI interface {
+	// Host is the name of the machine tm's sessions run on, which tells local
+	// namespaces apart from remote ones of the same name (see DisplayNames).
+	Host() string
+
+	// Namespaces lists every namespace, local and remote.
+	Namespaces() ([]proto.Namespace, error)
+	// CreateNamespace makes a new, empty local namespace.
+	CreateNamespace(name string) (proto.Namespace, error)
+	// RenameNamespace renames a namespace on the server that hosts it.
+	RenameNamespace(id, name string) error
+	// DropNamespace drops a namespace. A local one's sessions move to the default
+	// namespace; a remote one is only forgotten.
+	DropNamespace(id string) error
+}
+
+// SessionAPI manages sessions.
+type SessionAPI interface {
+	// Sessions lists the sessions in namespace ns, or every local session for
+	// proto.AllNamespaces. Sessions whose process has died are removed first.
+	Sessions(ns string) ([]proto.Session, error)
+	// Session looks one session up.
+	Session(ns, id string) (proto.Session, error)
+	// ProposeName suggests a unique name for a new session in ns started in cwd.
+	ProposeName(ns, cwd string) (string, error)
+	// CreateSession starts a new session and returns it once its shell runs.
+	CreateSession(req proto.CreateSession) (proto.Session, error)
+	// RenameSession changes a session's name, which must stay unique in its
+	// namespace. The session keeps running.
+	RenameSession(ns, id, name string) error
+	// KillSession ends a session: its shell is terminated and its files removed.
+	KillSession(ns, id string) error
+	// ClearHistory wipes a session's recorded history. The session keeps running.
+	ClearHistory(ns, id string) error
+	// SwitchSession asks the relay attached to session from — the one a tm inside
+	// it was launched from — to move to the target session.
+	SwitchSession(from string, to proto.SwitchTarget) error
+	// Reap removes the sessions whose process has died and reports how many.
+	Reap() (int, error)
+	// Status is what /status shows, with the rows of namespace ns.
+	Status(ns string) (proto.Status, error)
+}
+
+// StreamAPI opens the streams that carry a session's terminal.
+type StreamAPI interface {
+	// Attach opens an attach stream to a session: the Attach frame is sent, and
+	// the session's output and control frames follow on the returned connection.
+	Attach(ns, id string, att proto.Attach) (*proto.Conn, error)
+	// History opens a session's recorded history: its log, then what its screen
+	// shows now.
+	History(ns, id string) (io.ReadCloser, error)
+}

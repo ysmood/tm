@@ -10,6 +10,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/store"
 )
 
@@ -30,35 +32,66 @@ const (
 	nsDefault = "default"
 )
 
-// fakeCtrl is a no-op Controller for driving the model in tests.
-type fakeCtrl struct{}
+// fakeAPI is the API a test menu talks to: the real server core over the test's
+// store, with the requests that would start or signal processes stubbed out.
+// kill and clear, when set, stand in for those two requests.
+type fakeAPI struct {
+	*server.Core
 
-func (fakeCtrl) CreateAndSpawn(string, string) (string, error) { return "id", nil }
-func (fakeCtrl) CurrentSession() (string, string)              { return "", "" }
-func (fakeCtrl) DefaultSessionName(string) string              { return "default-name" }
-func (fakeCtrl) KillSession(string) error                      { return nil }
-func (fakeCtrl) ClearHistory(string) error                     { return nil }
-
-// killCtrl deletes the killed session from the store, standing in for the real
-// controller's daemon shutdown so the menu's rebuilt list reflects the kill.
-type killCtrl struct {
-	fakeCtrl
-
-	st *store.Store
+	kill  func(id string) error
+	clear func(id string) error
 }
 
-func (c killCtrl) KillSession(id string) error { return c.st.DeleteSession(id) }
+func newAPI(st *store.Store) fakeAPI { return fakeAPI{Core: server.NewCore(st, "")} }
 
-// sessCtrl reports a current-session id and name, simulating a tm launched from
-// within a session's shell.
-type sessCtrl struct {
-	fakeCtrl
+// withKill and withClear return the API with that request replaced by fn.
+func (f fakeAPI) withKill(fn func(string) error) fakeAPI {
+	f.kill = fn
 
-	id   string
-	name string
+	return f
+}
+func (f fakeAPI) withClear(fn func(string) error) fakeAPI {
+	f.clear = fn
+
+	return f
 }
 
-func (c sessCtrl) CurrentSession() (string, string) { return c.id, c.name }
+func (fakeAPI) ProposeName(string, string) (string, error) { return "default-name", nil }
+
+func (fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
+	return proto.Session{ID: "id", Namespace: req.NS}, nil
+}
+
+// Sessions skips the core's reaping: the test sessions have no daemon to find.
+func (f fakeAPI) Sessions(ns string) ([]proto.Session, error) { return f.Store().ListByNamespace(ns) }
+
+func (f fakeAPI) KillSession(_, id string) error {
+	if f.kill != nil {
+		return f.kill(id)
+	}
+
+	return nil
+}
+
+func (f fakeAPI) ClearHistory(_, id string) error {
+	if f.clear != nil {
+		return f.clear(id)
+	}
+
+	return nil
+}
+
+// boom is a request that fails.
+func boom(string) error { return errors.New("boom") }
+
+// record is a request that notes the session it was asked about in ids.
+func record(ids *[]string) func(string) error {
+	return func(id string) error {
+		*ids = append(*ids, id)
+
+		return nil
+	}
+}
 
 func newStore(g got.G, t *testing.T) *store.Store {
 	p := config.Paths{Home: t.TempDir(), Runtime: t.TempDir()}
@@ -123,11 +156,11 @@ func sessionRows(m Model) int {
 func TestModelShowsCurrentSession(t *testing.T) {
 	g := got.T(t)
 
-	in := New(newStore(g, t), sessCtrl{name: "my-work"})
+	in := New(newAPI(newStore(g, t))).WithCurrentSession("", "", "my-work")
 	g.Has(in.viewPick(), "session:") // the header label
 	g.Has(in.viewPick(), "my-work")  // the session name
 
-	out := New(newStore(g, t), fakeCtrl{})
+	out := New(newAPI(newStore(g, t)))
 	g.Eq(out.curSession, "")
 	g.True(!strings.Contains(out.viewPick(), "session:")) // only "namespace:" when not nested
 }
@@ -140,7 +173,7 @@ func TestModelHidesCurrentSessionFromList(t *testing.T) {
 	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 	g.E(st.SaveSession(store.Session{ID: "oth", Name: "other", Namespace: nsDefault}))
 
-	m := New(st, sessCtrl{id: curID, name: curName})
+	m := New(newAPI(st)).WithCurrentSession("", curID, curName)
 
 	g.Eq(sessionRows(m), 1) // only the other session, not the one we are in
 
@@ -164,7 +197,7 @@ func TestModelInSessionSwitchesInsteadOfNesting(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "target", Name: "target", Namespace: nsDefault}))
 
-	m := New(st, sessCtrl{name: curName})
+	m := New(newAPI(st)).WithCurrentSession("", "", curName)
 
 	// The cursor starts on the session: picking it resolves the menu in one press,
 	// with no history chooser in between.
@@ -189,7 +222,7 @@ func TestModelNotInSessionAttaches(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "sid", Name: "solo", Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 
 	// The cursor starts on the session: one press attaches, no history chooser.
 	next, cmd := m.Update(keyEnterMsg)
@@ -207,7 +240,7 @@ func TestModelNotInSessionAttaches(t *testing.T) {
 // straight from the name prompt with no intermediate "starting…" frame.
 func TestModelNewSessionAttachesImmediately(t *testing.T) {
 	g := got.T(t)
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 
 	m = send(m, keyEnterMsg) // empty store: cursor sits on /new-session -> name prompt
 	g.Eq(m.mode, modeInput)
@@ -220,7 +253,7 @@ func TestModelNewSessionAttachesImmediately(t *testing.T) {
 
 	res := final.Result()
 	g.Eq(res.Action, ActionAttach)
-	g.Eq(res.ID, "id") // fakeCtrl.CreateAndSpawn
+	g.Eq(res.ID, "id") // fakeAPI.CreateSession
 }
 
 // /rename-session picks a session, prefills its name, and writes the new one to
@@ -234,7 +267,7 @@ func TestModelRenameSession(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: id, Name: before, Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 
 	m = typeStr(m, "rs")
 	m = send(m, keyEnterMsg) // /rename-session -> the session chooser
@@ -280,7 +313,7 @@ func TestModelRenameSessionUnchangedPrintsNothing(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "u1", Name: "epsilon", Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 	m = send(typeStr(m, "rs"), keyEnterMsg)
 	m = send(m, keyEnterMsg) // the only session -> the prompt, prefilled with its name
 	g.Eq(m.mode, modeInput)
@@ -302,7 +335,7 @@ func TestModelRenameCurrentSession(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: id, Name: before, Namespace: nsDefault}))
 
-	m := New(st, sessCtrl{id: id, name: before})
+	m := New(newAPI(st)).WithCurrentSession("", id, before)
 	g.Eq(sessionRows(m), 0) // hidden from the attach list
 
 	m = typeStr(m, "rs")
@@ -331,7 +364,7 @@ func TestModelRenameSessionCollision(t *testing.T) {
 	g.E(st.SaveSession(store.Session{ID: id, Name: keep, Namespace: nsDefault}))
 	g.E(st.SaveSession(store.Session{ID: "x2", Name: taken, Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 	m = send(typeStr(m, "rs"), keyEnterMsg)
 	m = send(typeStr(m, keep), keyEnterMsg) // filter the chooser down to the session to rename
 
@@ -353,7 +386,7 @@ func TestModelRenameSessionCollision(t *testing.T) {
 // chooser.
 func TestModelRenameSessionNoSessions(t *testing.T) {
 	g := got.T(t)
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 
 	m = send(typeStr(m, "rs"), keyEnterMsg)
 	g.Eq(m.pickFor, pickMenu)
@@ -368,7 +401,7 @@ func TestModelKillSession(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "k1", Name: "doomed", Namespace: nsDefault}))
 
-	m := New(st, killCtrl{st: st})
+	m := New(newAPI(st).withKill(st.DeleteSession))
 
 	m = typeStr(m, "ks")
 	m = send(m, keyEnterMsg) // /kill-session -> the session chooser
@@ -409,7 +442,7 @@ func TestModelKillCurrentSession(t *testing.T) {
 	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 	g.E(st.SaveSession(store.Session{ID: "oth", Name: "other", Namespace: nsDefault}))
 
-	m := New(st, sessCtrl{id: curID, name: curName})
+	m := New(newAPI(st)).WithCurrentSession("", curID, curName)
 	m = send(typeStr(m, "ks"), keyEnterMsg)
 
 	g.Eq(m.pickFor, pickKillSession)
@@ -451,22 +484,17 @@ func TestModelKillCurrentSession(t *testing.T) {
 func TestModelKillSessionNoSessions(t *testing.T) {
 	g := got.T(t)
 
-	m := send(typeStr(New(newStore(g, t), fakeCtrl{}), "ks"), keyEnterMsg)
+	m := send(typeStr(New(newAPI(newStore(g, t))), "ks"), keyEnterMsg)
 	g.Eq(m.pickFor, pickMenu)
 	g.Has(m.headerTitle(), "no sessions to kill")
 
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 
-	in := send(typeStr(New(st, sessCtrl{id: curID, name: curName}), "ks"), keyEnterMsg)
+	in := send(typeStr(New(newAPI(st)).WithCurrentSession("", curID, curName), "ks"), keyEnterMsg)
 	g.Eq(in.pickFor, pickKillSession)
 	g.Len(in.pick.all, 1)
 }
-
-// failKillCtrl simulates a kill the controller could not carry out.
-type failKillCtrl struct{ fakeCtrl }
-
-func (failKillCtrl) KillSession(string) error { return errors.New("boom") }
 
 // A failed kill returns to the main menu with the reason in the header; the
 // session, still running, stays in the list.
@@ -475,7 +503,7 @@ func TestModelKillSessionError(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "k1", Name: "sturdy", Namespace: nsDefault}))
 
-	m := New(st, failKillCtrl{})
+	m := New(newAPI(st).withKill(boom))
 	m = send(typeStr(m, "ks"), keyEnterMsg)
 
 	next, cmd := m.Update(keyEnterMsg) // the only session
@@ -485,33 +513,6 @@ func TestModelKillSessionError(t *testing.T) {
 	g.Eq(m.pickFor, pickMenu)
 	g.Has(m.headerTitle(), "failed to kill session: boom")
 	g.Eq(sessionRows(m), 1)
-}
-
-// clearCtrl records which session ClearHistory was asked to wipe.
-type clearCtrl struct {
-	fakeCtrl
-
-	cleared *[]string
-}
-
-func (c clearCtrl) ClearHistory(id string) error {
-	*c.cleared = append(*c.cleared, id)
-
-	return nil
-}
-
-// sessClearCtrl is clearCtrl for a tm framed inside a session: it reports the
-// current session and records what ClearHistory was asked to wipe.
-type sessClearCtrl struct {
-	sessCtrl
-
-	cleared *[]string
-}
-
-func (c sessClearCtrl) ClearHistory(id string) error {
-	*c.cleared = append(*c.cleared, id)
-
-	return nil
 }
 
 // /clear-history picks a session and wipes its recorded scrollback: the
@@ -524,7 +525,7 @@ func TestModelClearHistory(t *testing.T) {
 
 	var cleared []string
 
-	m := New(st, clearCtrl{cleared: &cleared})
+	m := New(newAPI(st).withClear(record(&cleared)))
 
 	m = typeStr(m, "ch")
 	m = send(m, keyEnterMsg) // /clear-history -> the session chooser
@@ -566,7 +567,7 @@ func TestModelClearHistoryCurrentSession(t *testing.T) {
 
 	var cleared []string
 
-	m := New(st, sessClearCtrl{id: curID, name: curName, cleared: &cleared})
+	m := New(newAPI(st).withClear(record(&cleared))).WithCurrentSession("", curID, curName)
 	m = send(typeStr(m, "ch"), keyEnterMsg)
 
 	g.Eq(m.pickFor, pickClearHistory)
@@ -592,18 +593,13 @@ func TestModelClearHistoryCurrentSession(t *testing.T) {
 	g.Has(printedLine(cmd), "cleared history of session")
 }
 
-// failClearCtrl simulates a clear the controller could not carry out.
-type failClearCtrl struct{ fakeCtrl }
-
-func (failClearCtrl) ClearHistory(string) error { return errors.New("boom") }
-
 // A failed clear returns to the main menu with the reason in the header.
 func TestModelClearHistoryError(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "h1", Name: "sturdy", Namespace: nsDefault}))
 
-	m := New(st, failClearCtrl{})
+	m := New(newAPI(st).withClear(boom))
 	m = send(typeStr(m, "ch"), keyEnterMsg)
 
 	next, cmd := m.Update(keyEnterMsg) // the only session
@@ -619,7 +615,7 @@ func TestModelClearHistoryError(t *testing.T) {
 func TestModelClearHistoryNoSessions(t *testing.T) {
 	g := got.T(t)
 
-	m := send(typeStr(New(newStore(g, t), fakeCtrl{}), "ch"), keyEnterMsg)
+	m := send(typeStr(New(newAPI(newStore(g, t))), "ch"), keyEnterMsg)
 	g.Eq(m.pickFor, pickMenu)
 	g.Has(m.headerTitle(), "no sessions to clear")
 }
@@ -632,7 +628,7 @@ func TestModelHistory(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "h1", Name: "past", Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 
 	m = typeStr(m, "/history")
 	m = send(m, keyEnterMsg) // /history -> the session chooser
@@ -644,7 +640,7 @@ func TestModelHistory(t *testing.T) {
 	// It quits with the pick recorded; app.Run pages h1's log after teardown.
 	g.True(m.quit)
 	g.NotNil(cmd)
-	g.Eq(m.Result(), Result{Action: ActionHistory, ID: "h1"})
+	g.Eq(m.Result(), Result{Action: ActionHistory, NS: nsDefault, ID: "h1"})
 }
 
 // The history chooser keeps the session this tm is running inside, marked
@@ -654,7 +650,7 @@ func TestModelHistoryCurrentSession(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 
-	m := New(st, sessCtrl{id: curID, name: curName})
+	m := New(newAPI(st)).WithCurrentSession("", curID, curName)
 	m = send(typeStr(m, "/history"), keyEnterMsg)
 
 	g.Eq(m.pickFor, pickHistory)
@@ -671,7 +667,7 @@ func TestModelHistoryCurrentSession(t *testing.T) {
 func TestModelHistoryNoSessions(t *testing.T) {
 	g := got.T(t)
 
-	m := send(typeStr(New(newStore(g, t), fakeCtrl{}), "/history"), keyEnterMsg)
+	m := send(typeStr(New(newAPI(newStore(g, t))), "/history"), keyEnterMsg)
 	g.Eq(m.pickFor, pickMenu)
 	g.Has(m.headerTitle(), "no sessions to view")
 }
@@ -689,7 +685,7 @@ func mustGet(g got.G, st *store.Store, id string) store.Session {
 // tell "detach to the menu" apart from a plain esc, which resumes the session.
 func TestModelDetachSessionQuits(t *testing.T) {
 	g := got.T(t)
-	m := New(newStore(g, t), sessCtrl{id: curID, name: curName})
+	m := New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName)
 
 	m = typeStr(m, "ds")
 	next, cmd := m.Update(keyEnterMsg)
@@ -708,10 +704,11 @@ func TestModelDetachSessionQuits(t *testing.T) {
 func TestModelDetachHiddenAtTopLevel(t *testing.T) {
 	g := got.T(t)
 
-	top := send(New(newStore(g, t), fakeCtrl{}), tea.WindowSizeMsg{Width: 80, Height: 24})
+	top := send(New(newAPI(newStore(g, t))), tea.WindowSizeMsg{Width: 80, Height: 24})
 	g.True(!strings.Contains(top.View().Content, "/detach-session"))
 
-	in := send(New(newStore(g, t), sessCtrl{id: curID, name: curName}), tea.WindowSizeMsg{Width: 80, Height: 24})
+	in := send(New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName),
+		tea.WindowSizeMsg{Width: 80, Height: 24})
 	g.Has(in.View().Content, "/detach-session")
 }
 
@@ -722,7 +719,7 @@ func TestModelExitCommand(t *testing.T) {
 	g := got.T(t)
 
 	// Fuzzy-select /exit from the list.
-	m := typeStr(New(newStore(g, t), fakeCtrl{}), "exit")
+	m := typeStr(New(newAPI(newStore(g, t))), "exit")
 	next, cmd := m.Update(keyEnterMsg)
 
 	final := next.(Model)
@@ -740,18 +737,18 @@ func TestModelCtrlDIsEOF(t *testing.T) {
 	g := got.T(t)
 
 	// Empty filter, top level: Ctrl-D quits with ActionNone, just like esc.
-	top := send(New(newStore(g, t), fakeCtrl{}), ctrlKey('d'))
+	top := send(New(newAPI(newStore(g, t))), ctrlKey('d'))
 	g.True(top.quit)
 	g.Eq(top.Result().Action, ActionNone)
 
 	// A query is typed: Ctrl-D is a no-op — the menu stays and the text is intact.
-	typed := typeStr(New(newStore(g, t), fakeCtrl{}), "ne")
+	typed := typeStr(New(newAPI(newStore(g, t))), "ne")
 	after := send(typed, ctrlKey('d'))
 	g.True(!after.quit)
 	g.Eq(after.pick.input.Value(), "ne")
 
 	// In a sub-picker, empty Ctrl-D backs out to the main menu, like esc.
-	sub := send(typeStr(New(newStore(g, t), fakeCtrl{}), "un"), keyEnterMsg)
+	sub := send(typeStr(New(newAPI(newStore(g, t))), "un"), keyEnterMsg)
 	g.Eq(sub.pickFor, pickUseNamespace)
 	sub = send(sub, ctrlKey('d'))
 	g.Eq(sub.pickFor, pickMenu)
@@ -766,7 +763,7 @@ func TestModelExitHintReactive(t *testing.T) {
 	g := got.T(t)
 
 	// Empty top-level filter: all three keys advertised.
-	m := send(New(newStore(g, t), fakeCtrl{}), tea.WindowSizeMsg{Width: 80, Height: 24})
+	m := send(New(newAPI(newStore(g, t))), tea.WindowSizeMsg{Width: 80, Height: 24})
 	g.Has(m.View().Content, "Ctrl-\\, esc or Ctrl-D")
 
 	// Typing hides Ctrl-D's EOF, leaving Ctrl-\ and esc on the /exit row.
@@ -785,7 +782,7 @@ func TestModelExitHintReactive(t *testing.T) {
 
 	// Opened over a session, esc and Ctrl-D resume, so /exit shows no key hint.
 	inSess := send(
-		New(newStore(g, t), sessCtrl{id: curID, name: curName}),
+		New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName),
 		tea.WindowSizeMsg{Width: 80, Height: 24},
 	).View().Content
 	g.Has(inSess, "/exit")
@@ -802,22 +799,22 @@ func TestModelCommandShortcuts(t *testing.T) {
 
 	// Ctrl-\ at the top level leaves tm like selecting /exit — the binding the
 	// menu advertises on that row, since /detach-session is not offered there.
-	top := send(New(newStore(g, t), fakeCtrl{}), ctrlKey('\\'))
+	top := send(New(newAPI(newStore(g, t))), ctrlKey('\\'))
 	g.True(top.quit)
 	g.Eq(top.Result().Action, ActionExit)
 
 	// Inside a session Ctrl-\ detaches (like selecting /detach-session).
-	detach := send(New(newStore(g, t), sessCtrl{id: curID, name: curName}), ctrlKey('\\'))
+	detach := send(New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName), ctrlKey('\\'))
 	g.True(detach.quit)
 	g.Eq(detach.Result().Action, ActionDetach)
 
 	// Ctrl-T opens the new-session name prompt.
-	newSess := send(New(newStore(g, t), fakeCtrl{}), ctrlKey('t'))
+	newSess := send(New(newAPI(newStore(g, t))), ctrlKey('t'))
 	g.Eq(newSess.mode, modeInput)
 	g.Eq(newSess.inputPurpose, inputNewSession)
 
 	// Ctrl-G opens the namespace picker in "use" mode.
-	useNs := send(New(newStore(g, t), fakeCtrl{}), ctrlKey('g'))
+	useNs := send(New(newAPI(newStore(g, t))), ctrlKey('g'))
 	g.Eq(useNs.mode, modePick)
 	g.Eq(useNs.pickFor, pickUseNamespace)
 }
@@ -827,7 +824,7 @@ func TestModelCommandShortcuts(t *testing.T) {
 // the menu stays put instead of quitting tm.
 func TestModelShortcutsMainMenuOnly(t *testing.T) {
 	g := got.T(t)
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 
 	m = typeStr(m, "un")
 	m = send(m, keyEnterMsg) // into the /use-namespace sub-picker
@@ -843,14 +840,15 @@ func TestModelShortcutsMainMenuOnly(t *testing.T) {
 // /exit; inside a session it sits on the /detach-session row.
 func TestModelShortcutHintsRendered(t *testing.T) {
 	g := got.T(t)
-	m := send(New(newStore(g, t), fakeCtrl{}), tea.WindowSizeMsg{Width: 80, Height: 24})
+	m := send(New(newAPI(newStore(g, t))), tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	v := m.View().Content
 	g.Has(v, "Ctrl-T")  // /new-session
 	g.Has(v, "Ctrl-\\") // /exit (top level: Ctrl-\, esc or Ctrl-D)
 	g.Has(v, "Ctrl-G")  // /use-namespace
 
-	in := send(New(newStore(g, t), sessCtrl{id: curID, name: curName}), tea.WindowSizeMsg{Width: 80, Height: 24})
+	in := send(New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName),
+		tea.WindowSizeMsg{Width: 80, Height: 24})
 	g.Has(in.View().Content, "Ctrl-\\") // /detach-session
 }
 
@@ -861,7 +859,7 @@ func TestModelShortcutHintsRendered(t *testing.T) {
 func TestModelShortcutHintHighlightsOnFocus(t *testing.T) {
 	g := got.T(t)
 	th := styles()
-	m := send(New(newStore(g, t), sessCtrl{id: curID, name: curName}), tea.WindowSizeMsg{Width: 80, Height: 24})
+	m := send(New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName), tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	// The cursor starts on /new-session, so its Ctrl-T is highlighted while
 	// /detach-session's Ctrl-\ stays dim.
@@ -880,7 +878,7 @@ func TestModelShortcutHintHighlightsOnFocus(t *testing.T) {
 // the main menu. The key hints live here rather than cluttering every frame.
 func TestModelHelpScreen(t *testing.T) {
 	g := got.T(t)
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 
 	m = typeStr(m, "help") // only /help fuzzy-matches "help"
 	m = send(m, keyEnterMsg)
@@ -903,7 +901,7 @@ func TestModelHOpensHelp(t *testing.T) {
 	st := newStore(g, t)
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: "hello", Namespace: nsDefault}))
 
-	m := send(typeStr(New(st, fakeCtrl{}), "h"), keyEnterMsg)
+	m := send(typeStr(New(newAPI(st)), "h"), keyEnterMsg)
 	g.Eq(m.mode, modeHelp)
 }
 
@@ -911,7 +909,8 @@ func TestModelHOpensHelp(t *testing.T) {
 // create row that makes it and switches to it.
 func TestModelCreateNamespace(t *testing.T) {
 	g := got.T(t)
-	m := New(newStore(g, t), fakeCtrl{})
+	st := newStore(g, t)
+	m := New(newAPI(st))
 
 	m = typeStr(m, "un")
 	m = send(m, keyEnterMsg) // select /use-namespace -> namespace picker
@@ -925,7 +924,7 @@ func TestModelCreateNamespace(t *testing.T) {
 	m = send(m, keyEnterMsg)
 	g.Eq(m.nsLabel(m.ns), nsWork)
 
-	ns, err := m.st.GetNamespace(m.ns)
+	ns, err := st.GetNamespace(m.ns)
 	g.E(err)
 	g.Eq(ns.Name, nsWork)
 }
@@ -936,7 +935,7 @@ func TestModelUseNamespace(t *testing.T) {
 	st := newStore(g, t)
 	seedNamespace(g, st, nsWork)
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 
 	m = typeStr(m, "un")
 	m = send(m, keyEnterMsg) // select /use-namespace -> namespace picker
@@ -957,7 +956,7 @@ func TestModelDropNamespace(t *testing.T) {
 	seedNamespace(g, st, nsWork)
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: "s1", Namespace: nsWork}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 	m.ns = nsWork
 
 	m = typeStr(m, "dn")
@@ -984,7 +983,7 @@ func TestModelRenameNamespace(t *testing.T) {
 	seedNamespace(g, st, "play")
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: "s1", Namespace: nsWork}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 	m = send(typeStr(m, "rn"), keyEnterMsg)
 	g.Eq(m.pickFor, pickRenameNamespace)
 
@@ -1020,7 +1019,7 @@ func TestModelWithNamespace(t *testing.T) {
 	g.E(st.SaveSession(store.Session{ID: "w1", Name: "work-sess", Namespace: nsWork}))
 	g.E(st.SaveSession(store.Session{ID: "d1", Name: "def-sess", Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{}).WithNamespace(nsWork)
+	m := New(newAPI(st)).WithNamespace(nsWork)
 	g.Eq(m.ns, nsWork)
 
 	m = send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -1038,10 +1037,10 @@ func TestModelWithCurrentSessionAdoptsNamespace(t *testing.T) {
 	seedNamespace(g, st, nsWork)
 	g.E(st.SaveSession(store.Session{ID: "w1", Name: "work-sess", Namespace: nsWork}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 	g.Eq(m.ns, nsDefault) // a plain top-level menu starts in default
 
-	m = m.WithCurrentSession("w1", "work-sess")
+	m = m.WithCurrentSession(nsWork, "w1", "work-sess")
 	g.Eq(m.ns, nsWork)
 
 	m = send(m, tea.WindowSizeMsg{Width: 80, Height: 24})

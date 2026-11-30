@@ -31,7 +31,7 @@ import (
 
 	gopty "github.com/aymanbagabas/go-pty"
 	"github.com/ysmood/got"
-	"github.com/ysmood/tm/pkg/app"
+	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/store"
 )
@@ -250,7 +250,7 @@ func (e *tmEnv) spawn(ids ...string) int {
 		}
 
 		e.E(e.st.SaveSession(sess))
-		e.E(app.Spawn(e.bin, e.paths, sess))
+		e.E(server.Spawn(e.bin, e.paths, sess, nil))
 
 		spawned, err := e.st.GetSession(id)
 		e.E(err)

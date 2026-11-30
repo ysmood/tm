@@ -1,19 +1,18 @@
 // Package attach implements the relay: a minimal raw-passthrough client that
-// connects to a session daemon's socket, proxies the local terminal's I/O to
-// the session, and returns when the user presses the menu key, the session
-// exits, or local input ends. It is run as the hidden `tm __attach` subcommand.
+// opens an attach stream to a session, proxies the local terminal's I/O to the
+// session, and returns when the user presses the menu key, the session exits, or
+// local input ends.
 package attach
 
 import (
 	"bytes"
 	"io"
-	"net"
 	"os"
 	"sync"
 	"sync/atomic"
 
 	"github.com/muesli/cancelreader"
-	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/proto"
 	"golang.org/x/term"
 )
@@ -162,7 +161,12 @@ const (
 	OutcomeSessionExited
 )
 
-// Run connects to the session id under p, switches the terminal to raw mode, and
+// Dialer opens an attach stream to session id in namespace ns, sending att as
+// its first frame.
+type Dialer func(ns, id string, att proto.Attach) (*proto.Conn, error)
+
+// Run attaches to session id in namespace ns through api, switches the terminal
+// to raw mode, and
 // proxies I/O until the user presses the menu key, the session exits, or local
 // input ends. The returned Outcome tells the caller (app.Run) what to do next:
 // OutcomeMenu re-opens the menu over the still-running session, OutcomeSessionExited
@@ -174,15 +178,14 @@ const (
 // alternate screen, so a caller that resets the terminal later (app.Run, when the
 // menu key returned OutcomeMenu and the user then detaches) knows whether the
 // reset must leave the alt screen or preserve the scrollback.
-func Run(p config.Paths, id string, opt Options) (Outcome, bool, error) {
+func Run(api client.API, ns, id string, opt Options) (Outcome, bool, error) {
 	in, closeIn := openInput()
 	defer closeIn()
 
 	rd, cancel := cancelInput(in)
 	defer cancel()
 
-	return runRelay(opt, rd, os.Stdout, int(in.Fd()), true,
-		func(sid string) string { return proto.SockAddr(p, sid) }, id)
+	return runRelay(opt, rd, os.Stdout, int(in.Fd()), true, api.Attach, ns, id)
 }
 
 // cancelInput wraps the relay's input so its pending read can be canceled once
@@ -253,13 +256,13 @@ func (r *relay) curConn() *proto.Conn {
 }
 
 // runRelay drives the attach loop with explicit I/O endpoints so the relay can be
-// tested without a real terminal. addrOf resolves a session id to its socket
-// address. It starts one input reader for the whole relay lifetime, then attaches
-// to id, re-attaching to the target whenever a session asks it to switch, and
-// returns when the user detaches or a session exits.
+// tested without a real terminal. dial opens a session's attach stream. It
+// starts one input reader for the whole relay lifetime, then attaches to ns/id,
+// re-attaching to the target whenever a session asks it to switch, and returns
+// when the user detaches or a session exits.
 func runRelay(
 	opt Options, in io.Reader, out io.Writer, inFd int, raw bool,
-	addrOf func(string) string, id string,
+	dial Dialer, ns, id string,
 ) (outcome Outcome, leftAlt bool, err error) {
 	r := &relay{ready: make(chan struct{})}
 	r.alt.Store(opt.InAltScreen) // a replaying attach resets this in dialSession
@@ -290,7 +293,7 @@ func runRelay(
 	go r.inputLoop(in, ended, onEnd)
 
 	for {
-		next, oc, serr := r.session(addrOf(id), opt, out, ended)
+		next, oc, serr := r.session(dial, ns, id, opt, out, ended)
 		if serr != nil {
 			return OutcomeInputEnded, r.alt.Load(), serr
 		}
@@ -308,6 +311,10 @@ func runRelay(
 
 		// The target's window is redrawn: switching moves the terminal to a session
 		// whose screen is not the one currently up.
+		if next.NS != "" {
+			ns = next.NS
+		}
+
 		id, opt.Replay, curName = next.ID, true, next.Name
 	}
 }
@@ -365,19 +372,19 @@ func announceSwitch(out io.Writer, next *proto.SwitchTarget) {
 	}
 }
 
-// session runs one attachment: it dials addr, attaches, and proxies output until
-// input ends (the menu key or the local input closing), the session exits, or the
-// session asks the relay to switch. It returns a non-nil SwitchTarget only for a
-// switch; otherwise the Outcome says why it stopped.
+// session runs one attachment: it opens an attach stream to ns/id and proxies
+// output until input ends (the menu key or the local input closing), the session
+// exits, or the session asks the relay to switch. It returns a non-nil
+// SwitchTarget only for a switch; otherwise the Outcome says why it stopped.
 func (r *relay) session(
-	addr string, opt Options, out io.Writer, ended <-chan struct{},
+	dial Dialer, ns, id string, opt Options, out io.Writer, ended <-chan struct{},
 ) (*proto.SwitchTarget, Outcome, error) {
-	nc, c, err := r.dialSession(addr, opt)
+	c, err := r.dialSession(dial, ns, id, opt)
 	if err != nil {
 		return nil, OutcomeInputEnded, err
 	}
 
-	defer func() { _ = nc.Close() }()
+	defer func() { _ = c.Close() }()
 
 	r.setConn(c)
 
@@ -413,7 +420,7 @@ func (r *relay) session(
 	}
 }
 
-// dialSession dials addr and sends the attach request, returning the framed
+// dialSession opens the attach stream to ns/id, returning the framed
 // connection. On a replaying attach it also resets the alternate-screen
 // tracking, so the attachment decides it from its own output (the replayed
 // window re-establishes it if the session is mid-full-screen-app). A resume
@@ -421,28 +428,19 @@ func (r *relay) session(
 // went away and replays nothing, so resetting would forget it is on the alt
 // screen and a later detach would skip the alt-screen exit — leaving the
 // terminal stuck inside the dead app's screen.
-func (r *relay) dialSession(addr string, opt Options) (net.Conn, *proto.Conn, error) {
-	nc, err := proto.Dial(addr)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	c := proto.NewConn(nc)
-
+func (r *relay) dialSession(dial Dialer, ns, id string, opt Options) (*proto.Conn, error) {
 	cols, rows := terminalSize()
 
-	att := proto.Attach{Replay: opt.Replay, Cols: uint16(cols), Rows: uint16(rows)}
-	if aerr := c.Write(proto.MsgAttach, att.Encode()); aerr != nil {
-		_ = nc.Close()
-
-		return nil, nil, aerr
+	c, err := dial(ns, id, proto.Attach{Replay: opt.Replay, Cols: uint16(cols), Rows: uint16(rows)})
+	if err != nil {
+		return nil, err
 	}
 
 	if opt.Replay {
 		r.resetAlt()
 	}
 
-	return nc, c, nil
+	return c, nil
 }
 
 // pumpOutput forwards daemon output to out until the connection closes, the

@@ -1,321 +1,63 @@
 package app
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
-	"time"
-	"uuid"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ysmood/tm/pkg/attach"
+	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
-	"github.com/ysmood/tm/pkg/daemon"
-	"github.com/ysmood/tm/pkg/naming"
 	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/store"
 	"github.com/ysmood/tm/pkg/tui"
 )
-
-// controller implements tui.Controller using the store and process spawning.
-// Attaching, switching and reaping are driven by Run (not the menu), so they are
-// plain methods here rather than part of tui.Controller.
-type controller struct{ st *store.Store }
-
-// CurrentSession returns the id and name of the session this tm is running
-// inside, or "", "" if tm was not launched from within a session's shell. It
-// reads the session marker the daemon sets in every session shell's environment,
-// then resolves the name from the store (returning "", "" if the session no
-// longer exists).
-func (c *controller) CurrentSession() (id, name string) {
-	id = os.Getenv(config.EnvSession)
-	if id == "" {
-		return "", ""
-	}
-
-	s, err := c.st.GetSession(id)
-	if err != nil {
-		return "", ""
-	}
-
-	return id, s.Name
-}
-
-// Switch hands the relay of the session this tm is running inside over to another
-// session, so selecting a session from within one moves this terminal there
-// instead of nesting a new relay. It dials the current session's daemon, sends a
-// switch request, and waits for the daemon to forward it (signalled by the daemon
-// closing the connection). It is only meaningful when CurrentSession() != "".
-func (c *controller) Switch(id string) error {
-	cur := os.Getenv(config.EnvSession)
-	if cur == "" {
-		return errors.New("not running inside a session")
-	}
-
-	nc, err := proto.Dial(proto.SockAddr(c.st.Paths(), cur))
-	if err != nil {
-		return err
-	}
-
-	defer func() { _ = nc.Close() }()
-
-	conn := proto.NewConn(nc)
-
-	tgt := proto.SwitchTarget{ID: id, Name: sessionName(c.st, id)}
-	if err := conn.Write(proto.MsgSwitch, tgt.Encode()); err != nil {
-		return err
-	}
-
-	// Block until the daemon has forwarded the request and closed, so the switch
-	// is delivered before this menu exits.
-	_ = awaitClose(conn)
-
-	return nil
-}
-
-// awaitClose blocks until the daemon closes conn (or a read deadline set on the
-// underlying connection expires), discarding any frames and returning the read
-// error that ended the wait. The control requests (switch, kill) are
-// acknowledged by the daemon closing the connection once it has acted, so
-// waiting for the close is how a sender knows its request was carried out.
-func awaitClose(conn *proto.Conn) error {
-	for {
-		if _, _, err := conn.Read(); err != nil {
-			return err
-		}
-	}
-}
-
-// DefaultSessionName proposes a unique default name for a new session in ns.
-func (c *controller) DefaultSessionName(ns string) string {
-	cwd, _ := os.Getwd()
-	base := naming.Generate(cwd, time.Now())
-	taken := map[string]bool{}
-
-	if sessions, err := c.st.ListByNamespace(ns); err == nil {
-		for _, s := range sessions {
-			taken[s.Name] = true
-		}
-	}
-
-	return naming.Unique(base, taken)
-}
-
-// CreateAndSpawn writes a new session record and starts its detached daemon.
-func (c *controller) CreateAndSpawn(ns, name string) (string, error) {
-	// The daemon runs this same tm binary, re-executed with the hidden __daemon
-	// subcommand (see Spawn).
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-
-	// A random UUID, so ids never collide without having to check the store.
-	id := uuid.New().String()
-
-	cwd, _ := os.Getwd()
-
-	sess := store.Session{
-		ID:        id,
-		Name:      name,
-		Namespace: ns,
-		Shell:     shellPath(),
-		Cwd:       cwd,
-		CreatedAt: time.Now(),
-	}
-	if err := c.st.SaveSession(sess); err != nil {
-		return "", err
-	}
-
-	if err := Spawn(exe, c.st.Paths(), sess); err != nil {
-		_ = c.st.DeleteSession(id)
-
-		return "", err
-	}
-
-	return id, nil
-}
-
-// killTimeout bounds how long a daemon control request (KillSession,
-// ClearHistory) waits for the daemon to act. A wedged daemon — say, blocked
-// writing output to a suspended client — would otherwise hang the menu
-// forever. A var so tests can shorten it.
-var killTimeout = 5 * time.Second
-
-// request sends one no-payload control request to a session's daemon and waits
-// for the daemon to close the connection — its acknowledgement that it has acted
-// — so the menu only carries on once the session is really gone (or really
-// cleared). The wait is bounded by killTimeout; act names the request in the
-// timeout message ("timed out waiting for the session to ..."). A daemon that
-// can't be asked at all — the dial or the write failed — falls back to
-// unreachable, which decides what to do from whether the session's process is
-// still there (see requireDead).
-//
-// On timeout nothing is undone: the daemon may still be mid-teardown, and if it
-// truly is wedged the session is at least still visible (and retryable) rather
-// than silently orphaned.
-func (c *controller) request(id string, mt proto.MsgType, act string, unreachable func(string) error) error {
-	nc, err := proto.Dial(proto.SockAddr(c.st.Paths(), id))
-	if err != nil {
-		return unreachable(id)
-	}
-
-	defer func() { _ = nc.Close() }()
-
-	conn := proto.NewConn(nc)
-	if err := conn.Write(mt, nil); err != nil {
-		return unreachable(id)
-	}
-
-	_ = nc.SetReadDeadline(time.Now().Add(killTimeout))
-
-	if err := awaitClose(conn); errors.Is(err, os.ErrDeadlineExceeded) {
-		return errors.New("timed out waiting for the session to " + act)
-	}
-
-	return nil
-}
-
-// requireDead reports an error unless the session's process is really gone. It
-// guards the fallbacks for a daemon that could not be asked: only a session whose
-// process has exited is treated as dead — mirroring Reap — because a live daemon
-// can lose its socket file (e.g. to a /tmp cleaner pruning the runtime dir) while
-// it and its shell run on, and acting behind its back would orphan the session
-// (deleting its record) or leave it half-cleared (truncating a log it is still
-// appending to).
-func (c *controller) requireDead(id string) error {
-	sess, err := c.st.GetSession(id)
-	if err != nil {
-		return err
-	}
-
-	if c.sessionLive(sess) {
-		return errors.New("session is alive but unreachable (pid " + strconv.Itoa(sess.PID) + ")")
-	}
-
-	return nil
-}
-
-// KillSession ends a session by asking its daemon to shut down, which kills the
-// shell and removes the session's files. It blocks until teardown is done, so the
-// menu rebuilds its list only after the session is gone.
-func (c *controller) KillSession(id string) error {
-	return c.request(id, proto.MsgKill, "shut down", c.killUnreachable)
-}
-
-// killUnreachable kills a session whose daemon can't be asked: a dead one is
-// simply removed from the store.
-func (c *controller) killUnreachable(id string) error {
-	if err := c.requireDead(id); err != nil {
-		return err
-	}
-
-	return c.st.DeleteSession(id)
-}
-
-// ClearHistory wipes a session's recorded history by asking its daemon to
-// truncate the log file it records to, so nothing of the session's past (say, a
-// secret echoed to the terminal) survives on disk or can be replayed on a later
-// attach. The session keeps running.
-func (c *controller) ClearHistory(id string) error {
-	return c.request(id, proto.MsgClear, "clear its history", c.clearUnreachable)
-}
-
-// clearUnreachable clears a session whose daemon can't be asked. A dead
-// session's history is just its leftover log file, so that is truncated
-// directly — the record itself is left for Reap.
-func (c *controller) clearUnreachable(id string) error {
-	if err := c.requireDead(id); err != nil {
-		return err
-	}
-
-	if err := os.Truncate(c.st.Paths().LogFile(id), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	return nil
-}
-
-// sessionLive reports whether a session's daemon is still running. A
-// not-yet-recorded PID (<= 0, set only briefly while a session is spawning)
-// counts as live so a session mid-spawn is never reaped.
-//
-// The daemon's lock decides the rest (see daemon.ProbeLock): a daemon takes it
-// before its PID is recorded, so a recorded PID with a free lock means that
-// daemon has exited, however alive the PID looks — after a reboot, or once PIDs
-// wrap, a dead session's PID can belong to an unrelated process, and trusting it
-// would keep the session listed (and unkillable) forever. Only when the lock
-// can't tell (a daemon from a tm that predates it) does the PID alone decide.
-func (c *controller) sessionLive(s store.Session) bool {
-	if s.PID <= 0 {
-		return true
-	}
-
-	switch daemon.ProbeLock(c.st.Paths().LockFile(s.ID)) {
-	case daemon.LockHeld:
-		return true
-	case daemon.LockFree:
-		return false
-	case daemon.LockUnknown:
-	}
-
-	return processAlive(s.PID)
-}
-
-// liveSessions counts the sessions whose daemon is still running, across every
-// namespace: what is left running in the background once tm leaves. Liveness is
-// checked rather than assumed from the store, since a session can have died
-// since the menu last pruned (see sessionLive).
-func (c *controller) liveSessions() int {
-	sessions, _ := c.st.ListSessions()
-
-	n := 0
-
-	for _, s := range sessions {
-		if c.sessionLive(s) {
-			n++
-		}
-	}
-
-	return n
-}
-
-// Reap drops sessions whose daemon is no longer running and reports how many it
-// removed. The menu calls it after a failed attach: a session whose daemon was
-// killed (or whose socket vanished, e.g. after a reboot) lingers in the store
-// with a stale PID, so attaching bounces straight back to the menu — and
-// without reaping it the user can reselect it and bounce forever.
-func (c *controller) Reap() int {
-	before, _ := c.st.ListSessions()
-	_ = c.st.Prune(c.sessionLive)
-	after, _ := c.st.ListSessions()
-
-	return len(before) - len(after)
-}
 
 // Run is the entrypoint for tm with no arguments. Launched from a plain shell it
 // owns the terminal and runs the menu loop (runMenu); launched from inside a
 // session's shell it instead drives that session's existing relay (runInSession).
 func Run() error {
-	st, err := store.Open()
+	api, err := openAPI()
 	if err != nil {
 		return err
 	}
 
-	ctrl := &controller{st: st}
-
 	// Inside a session this tm has no relay of its own: picking a session hands the
 	// outer relay over via the daemon, so there is no menu/relay loop to run here.
 	if os.Getenv(config.EnvSession) != "" {
-		return runInSession(ctrl)
+		return runInSession(api)
 	}
 
-	return runMenu(st, ctrl)
+	return runMenu(api)
+}
+
+// openAPI opens tm's API for this process: the server core, run in-process
+// over the store this environment points at.
+func openAPI() (client.API, error) {
+	st, err := store.Open()
+	if err != nil {
+		return nil, err
+	}
+
+	// Session daemons run this same tm binary, re-executed with the hidden
+	// __daemon subcommand (see server.Spawn).
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+
+	return server.NewCore(st, exe), nil
+}
+
+// origin is where this tm was started: what a session it creates starts from.
+func origin() tui.Origin {
+	cwd, _ := os.Getwd()
+
+	return tui.Origin{Cwd: cwd, Env: os.Environ(), Shell: shellPath()}
 }
 
 // pickTarget maps a menu result to the session the relay should (re)attach, or
@@ -391,19 +133,17 @@ func pickTarget(
 // alternate screen), so Bubble Tea's teardown leaves the terminal — and its
 // scrollback — sane, and the relay resets the terminal itself whenever it hands
 // it back.
-func runMenu(st *store.Store, ctrl *controller) error {
+func runMenu(api client.API) error {
 	var (
-		status  string
-		curID   string // session the relay is (or just was) on; "" at the top level
-		curName string
-		curAlt  bool // the relay left that session on the alternate screen
+		status string
+		cur    menuState // the session the relay is (or just was) on; empty at the top level
 	)
 
 	for {
 		// Keep the inline picker from swallowing the shell's prompt (see promptGuard).
-		guard := openMenuOverSession(curID)
+		guard := openMenuOverSession(cur.curID)
 
-		res, notices, err := showMenu(st, ctrl, status, curID, curName)
+		res, notices, err := showMenu(api, status, cur)
 		if err != nil {
 			return err
 		}
@@ -414,64 +154,77 @@ func runMenu(st *store.Store, ctrl *controller) error {
 
 		// /rename-session may have renamed the session this menu was framed as
 		// running inside, so re-read its name before the notices below quote it.
-		if curID != "" {
-			curName = sessionName(st, curID)
+		if cur.curID != "" {
+			cur.curName = sessionName(api, cur.curNS, cur.curID)
 		}
 
 		// /kill-session aimed at the session this menu sits over: handled before
 		// pickTarget since it is neither an attach nor a plain way out — the session
 		// (and whatever of it is on this screen) is being ended deliberately.
 		if res.Action == tui.ActionKillCurrent {
-			next := killCurrentSession(ctrl, curID, curName, curAlt)
-			curID, curName, curAlt, status = next.curID, next.curName, next.curAlt, next.status
+			cur = killCurrentSession(api, cur)
+			status, cur.status = cur.status, ""
 
 			continue
 		}
 
 		// /history pages a session's log in less, then reopens the menu with the
-		// same framing (curID/curName/curAlt unchanged — the session this menu sits
-		// over is untouched).
+		// same framing (the session this menu sits over is untouched).
 		if res.Action == tui.ActionHistory {
-			status = viewSessionHistory(st.Paths(), res.ID)
+			status = viewSessionHistory(api, res.NS, res.ID)
 
 			continue
 		}
 
-		targetID, replay, leave, toMenu := pickTarget(res, curID, curAlt)
+		targetID, replay, leave, toMenu := pickTarget(res, cur.curID, cur.curAlt)
 
 		if toMenu || leave {
-			noteMenuExit(ctrl, curName, toMenu)
+			noteMenuExit(api, cur.curName, toMenu)
 
 			if leave {
 				return nil
 			}
 
-			curID, curName, curAlt = "", "", false
+			cur = menuState{}
 
 			continue
 		}
 
-		targetName := sessionName(st, targetID)
-		announceAttach(curID, targetID, targetName)
+		targetNS := res.NS
+		if targetID == cur.curID {
+			targetNS = cur.curNS
+		}
 
-		// curAlt seeds the relay's alt-screen tracking for a resume (no replay,
-		// so nothing re-establishes it): the session may still be inside a
-		// full-screen app that stays quiet until the next detach.
-		outcome, alt, aerr := attach.Run(st.Paths(), targetID,
-			attach.Options{Replay: replay, InAltScreen: curAlt, Name: targetName})
-
-		next, done := afterRelay(st, ctrl, targetID, alt, outcome, aerr)
+		next, done := relayTo(api, cur, targetNS, targetID, replay)
 		if done {
 			return nil // local input ended (the terminal went away): leave tm
 		}
 
-		curID, curName, curAlt, status = next.curID, next.curName, next.curAlt, next.status
+		cur = next
+		status, cur.status = cur.status, ""
 	}
+}
+
+// relayTo runs the relay on session targetNS/targetID, moving to it from cur
+// (the session the menu sat over, if any), and returns the menu's next framing;
+// done reports that local input ended, so tm should leave.
+func relayTo(api client.API, cur menuState, targetNS, targetID string, replay bool) (menuState, bool) {
+	targetName := sessionName(api, targetNS, targetID)
+	announceAttach(cur.curID, targetID, targetName)
+
+	// curAlt seeds the relay's alt-screen tracking for a resume (no replay,
+	// so nothing re-establishes it): the session may still be inside a
+	// full-screen app that stays quiet until the next detach.
+	outcome, alt, aerr := attach.Run(api, targetNS, targetID,
+		attach.Options{Replay: replay, InAltScreen: cur.curAlt, Name: targetName})
+
+	return afterRelay(api, targetNS, targetID, alt, outcome, aerr)
 }
 
 // menuState is the framing the menu loop reopens with after a relay run: the
 // session the menu sits over (empty at the top level) and a status note.
 type menuState struct {
+	curNS   string
 	curID   string
 	curName string
 	curAlt  bool
@@ -491,14 +244,16 @@ type menuState struct {
 // the terminal — so the user can pick or start another session instead of
 // leaving tm.
 func afterRelay(
-	st *store.Store, ctrl *controller, targetID string, alt bool,
+	api client.API, targetNS, targetID string, alt bool,
 	outcome attach.Outcome, aerr error,
 ) (menuState, bool) {
 	switch {
 	case aerr != nil:
-		return menuState{status: afterAttachError(ctrl, aerr)}, false
+		return menuState{status: afterAttachError(api, aerr)}, false
 	case outcome == attach.OutcomeMenu:
-		return menuState{curID: targetID, curName: sessionName(st, targetID), curAlt: alt}, false
+		return menuState{
+			curNS: targetNS, curID: targetID, curName: sessionName(api, targetNS, targetID), curAlt: alt,
+		}, false
 	case outcome == attach.OutcomeSessionExited:
 		return menuState{}, false
 	default:
@@ -515,14 +270,22 @@ func afterRelay(
 // launching shell (/exit / Ctrl-D, esc or top-level /detach-session), and the
 // departure is noted — with how many sessions are left running behind it — so
 // it stays in the scrollback.
-func noteMenuExit(ctrl *controller, curName string, toMenu bool) {
+func noteMenuExit(api client.API, curName string, toMenu bool) {
 	if toMenu {
 		_, _ = os.Stdout.Write(attach.DetachedSessionNotice(curName))
 
 		return
 	}
 
-	_, _ = os.Stdout.Write(attach.ExitedNotice(ctrl.liveSessions()))
+	_, _ = os.Stdout.Write(attach.ExitedNotice(liveSessions(api)))
+}
+
+// liveSessions counts the sessions still running, across every local namespace:
+// what is left running in the background once tm leaves.
+func liveSessions(api client.API) int {
+	sessions, _ := api.Sessions(proto.AllNamespaces)
+
+	return len(sessions)
 }
 
 // killCurrentSession ends the session the menu was framed inside and returns
@@ -531,26 +294,25 @@ func noteMenuExit(ctrl *controller, curName string, toMenu bool) {
 // menu) and the kill is noted, so the top-level menu reopens on a clean screen
 // with the notice in the scrollback above it. On failure the session may still
 // be running, so the menu stays framed inside it with the reason in its header.
-func killCurrentSession(ctrl *controller, curID, curName string, curAlt bool) menuState {
-	if err := ctrl.KillSession(curID); err != nil {
-		return menuState{
-			curID: curID, curName: curName, curAlt: curAlt,
-			status: "failed to kill session: " + err.Error(),
-		}
+func killCurrentSession(api client.API, cur menuState) menuState {
+	if err := api.KillSession(cur.curNS, cur.curID); err != nil {
+		cur.status = "failed to kill session: " + err.Error()
+
+		return cur
 	}
 
-	_, _ = os.Stdout.Write(attach.RestoreFor(curAlt))
-	_, _ = os.Stdout.Write(attach.KilledCurrentSessionNotice(curName))
+	_, _ = os.Stdout.Write(attach.RestoreFor(cur.curAlt))
+	_, _ = os.Stdout.Write(attach.KilledCurrentSessionNotice(cur.curName))
 
 	return menuState{}
 }
 
-// viewSessionHistory pages a session's log (see viewHistory) and returns the
-// status to reopen the menu with — empty on success, the failure otherwise, so
-// a pager that could not start (say, less not on PATH) is reported rather than
-// silently swallowed.
-func viewSessionHistory(p config.Paths, id string) string {
-	if err := viewHistory(p, id); err != nil {
+// viewSessionHistory pages a session's history (see viewHistory) and returns
+// the status to reopen the menu with — empty on success, the failure otherwise,
+// so a pager that could not start (say, less not on PATH) is reported rather
+// than silently swallowed.
+func viewSessionHistory(api client.API, ns, id string) string {
+	if err := viewHistory(api, ns, id); err != nil {
 		return "failed to view history: " + err.Error()
 	}
 
@@ -559,62 +321,29 @@ func viewSessionHistory(p config.Paths, id string) string {
 
 // viewHistory pages a session's history in less, connected to the terminal, and
 // returns once the user quits the pager. It is how /history shows a session's
-// past output, the way `git show` opens its output in a pager: the std.log the
-// daemon records (every line that scrolled off the session's screen), followed
-// by what the screen shows now (see screenSnapshot), so the pager ends where the
-// session is. Both are clean text and color; the -R flag passes the color
-// escapes through so the history renders in color rather than as literal escape
-// sequences. A session whose daemon is gone has only its log.
+// past output, the way `git show` opens its output in a pager: everything that
+// scrolled off the session's screen, then what the screen shows now (see
+// client.API.History). Both are clean text and color; the -R flag passes the
+// color escapes through so the history renders in color rather than as literal
+// escape sequences.
 //
 // It can only run once the menu (or relay) has released the terminal: less
 // takes it over wholesale, reading keys from the terminal itself since its input
 // is the history.
-func viewHistory(p config.Paths, id string) error {
-	log, err := os.Open(p.LogFile(id))
+func viewHistory(api client.API, ns, id string) error {
+	hist, err := api.History(ns, id)
 	if err != nil {
 		return err
 	}
 
-	defer func() { _ = log.Close() }()
+	defer func() { _ = hist.Close() }()
 
 	cmd := exec.Command("less", "-R")
-	cmd.Stdin = io.MultiReader(log, bytes.NewReader(screenSnapshot(p, id)))
+	cmd.Stdin = hist
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
 	return cmd.Run()
-}
-
-// screenSnapshot asks a session's daemon for what its main screen shows, as
-// history text (see proto.MsgScreen) — nil if the daemon can't be reached or
-// doesn't answer within killTimeout.
-func screenSnapshot(p config.Paths, id string) []byte {
-	nc, err := proto.Dial(proto.SockAddr(p, id))
-	if err != nil {
-		return nil
-	}
-
-	defer func() { _ = nc.Close() }()
-
-	conn := proto.NewConn(nc)
-	if conn.Write(proto.MsgScreen, nil) != nil {
-		return nil
-	}
-
-	_ = nc.SetReadDeadline(time.Now().Add(killTimeout))
-
-	var snap []byte
-
-	for {
-		mt, payload, err := conn.Read()
-		if err != nil {
-			return snap // the daemon closes the connection once it has sent it all
-		}
-
-		if mt == proto.MsgOutput {
-			snap = append(snap, payload...)
-		}
-	}
 }
 
 // announceAttach writes the terminal reset and status notice for moving the relay
@@ -735,8 +464,10 @@ func (g promptGuard) restorePrompt(notices []string) {
 // daemon to hand that relay over (a switch), while esc or /detach-session just
 // leaves this inner tm, dropping back into the session. There is no relay to run
 // in this process, so unlike runMenu it never attaches.
-func runInSession(ctrl *controller) error {
-	res, _, err := showMenu(ctrl.st, ctrl, "", "", "")
+func runInSession(api client.API) error {
+	cur := currentSession(api)
+
+	res, _, err := showMenu(api, "", cur)
 	if err != nil {
 		return err
 	}
@@ -744,7 +475,8 @@ func runInSession(ctrl *controller) error {
 	if res.Action == tui.ActionSwitch {
 		// Hand the relay to the target. Non-fatal — if the current session's daemon
 		// can't be reached the user just stays put.
-		if serr := ctrl.Switch(res.ID); serr != nil {
+		tgt := proto.SwitchTarget{NS: res.NS, ID: res.ID, Name: sessionName(api, res.NS, res.ID)}
+		if serr := api.SwitchSession(cur.curID, tgt); serr != nil {
 			fmt.Fprintln(os.Stderr, "tm: switch session:", serr)
 		}
 	}
@@ -754,7 +486,7 @@ func runInSession(ctrl *controller) error {
 		// this very process — down; the outer relay sees the session end and falls
 		// back to its menu. Error reporting is best-effort: on success this process
 		// is usually gone before KillSession even returns.
-		if kerr := ctrl.KillSession(res.ID); kerr != nil {
+		if kerr := api.KillSession(res.NS, res.ID); kerr != nil {
 			fmt.Fprintln(os.Stderr, "tm: kill session:", kerr)
 		}
 	}
@@ -762,12 +494,25 @@ func runInSession(ctrl *controller) error {
 	if res.Action == tui.ActionHistory {
 		// Page the chosen session's log in less, then drop back to the shell this
 		// inner tm was launched from (this menu runs once and returns).
-		if herr := viewHistory(ctrl.st.Paths(), res.ID); herr != nil {
+		if herr := viewHistory(api, res.NS, res.ID); herr != nil {
 			fmt.Fprintln(os.Stderr, "tm: view history:", herr)
 		}
 	}
 
 	return nil
+}
+
+// currentSession is the session this tm runs inside, from the marker the daemon
+// sets in every session shell's environment (config.EnvSession). Its name and
+// namespace come from the session itself; if it is gone, only the id is known.
+func currentSession(api client.API) menuState {
+	cur := menuState{curID: os.Getenv(config.EnvSession)}
+
+	if s, err := api.Session(os.Getenv(config.EnvNamespace), cur.curID); err == nil {
+		cur.curNS, cur.curName = s.Namespace, s.Name
+	}
+
+	return cur
 }
 
 // showMenu prunes dead sessions, runs the interactive menu once, and returns what
@@ -777,18 +522,18 @@ func runInSession(ctrl *controller) error {
 // A non-empty curID frames the menu as running inside that session even though
 // this process has no $TM_SESSION — runMenu uses it to reopen the menu as
 // in-session after Ctrl-\.
-func showMenu(st *store.Store, ctrl *controller, status, curID, curName string) (tui.Result, []string, error) {
-	_ = st.Prune(ctrl.sessionLive)
+func showMenu(api client.API, status string, cur menuState) (tui.Result, []string, error) {
+	_, _ = api.Reap()
 
-	m := tui.New(st, ctrl)
-	if ns, nsErr := resolveNamespace(st, os.Getenv(config.EnvNamespace)); nsErr != nil {
+	m := tui.New(api).WithOrigin(origin())
+	if ns, nsErr := resolveNamespace(api, os.Getenv(config.EnvNamespace)); nsErr != nil {
 		status = nsErr.Error()
 	} else if ns != "" {
 		m = m.WithNamespace(ns)
 	}
 
-	if curID != "" {
-		m = m.WithCurrentSession(curID, curName)
+	if cur.curID != "" {
+		m = m.WithCurrentSession(cur.curNS, cur.curID, cur.curName)
 	}
 
 	if status != "" {
@@ -813,28 +558,28 @@ func showMenu(st *store.Store, ctrl *controller, status, curID, curName string) 
 // name or a prefix of its id ("*" for every session); a name no namespace has
 // yet makes that namespace, so `TM_NAMESPACE=work tm` starts in work whether or
 // not it exists, and a value matching several namespaces is an error naming them.
-func resolveNamespace(st *store.Store, val string) (string, error) {
+func resolveNamespace(api client.API, val string) (string, error) {
 	val = strings.TrimSpace(val)
 	if val == "" {
 		return "", nil
 	}
 
-	if val == store.AllNamespaces {
+	if val == proto.AllNamespaces {
 		return val, nil
 	}
 
-	list, err := st.ListNamespaces()
+	list, err := api.Namespaces()
 	if err != nil {
 		return "", err
 	}
 
-	ns, found, err := store.ResolveNamespace(list, val)
+	ns, found, err := client.ResolveNamespace(list, val)
 	if err != nil {
 		return "", err
 	}
 
 	if !found {
-		if ns, err = st.CreateNamespace(val); err != nil {
+		if ns, err = api.CreateNamespace(val); err != nil {
 			return "", err
 		}
 	}
@@ -842,10 +587,10 @@ func resolveNamespace(st *store.Store, val string) (string, error) {
 	return ns.ID, nil
 }
 
-// sessionName resolves a session id to its name for the in-session header, or ""
+// sessionName resolves a session to its name for the in-session header, or ""
 // if the session is gone.
-func sessionName(st *store.Store, id string) string {
-	s, err := st.GetSession(id)
+func sessionName(api client.API, ns, id string) string {
+	s, err := api.Session(ns, id)
 	if err != nil {
 		return ""
 	}
@@ -855,8 +600,8 @@ func sessionName(st *store.Store, id string) string {
 
 // afterAttachError reaps the session whose relay just failed to connect and
 // returns the status to show on the reopened menu.
-func afterAttachError(ctrl *controller, relayErr error) string {
-	if n := ctrl.Reap(); n > 0 {
+func afterAttachError(api client.API, relayErr error) string {
+	if n, _ := api.Reap(); n > 0 {
 		return "removed " + reapNoun(n)
 	}
 
@@ -877,12 +622,12 @@ func reapNoun(n int) string {
 // bare relay with no menu loop, so the menu key just ends it (like the old
 // detach); the full menu-on-Ctrl-\ flow lives in Run/runMenu.
 func RunAttach(id string) error {
-	p, err := config.New()
+	api, err := openAPI()
 	if err != nil {
 		return err
 	}
 
-	_, _, err = attach.Run(p, id, attach.Options{Replay: true})
+	_, _, err = attach.Run(api, "", id, attach.Options{Replay: true})
 
 	return err
 }

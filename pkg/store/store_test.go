@@ -297,61 +297,6 @@ func TestDefaultNamespaceRace(t *testing.T) {
 	g.Eq(def.ID, "a")
 }
 
-func TestResolveNamespace(t *testing.T) {
-	g := got.T(t)
-
-	list := []store.Namespace{
-		{ID: "3f2a0000", Name: nsWork},
-		{ID: "3f2b0000", Name: "play"},
-		{ID: "9c000000", Name: nsWork, Remote: &store.Remote{Host: devbox}},
-	}
-
-	ns, found, err := store.ResolveNamespace(list, "play")
-	g.E(err)
-	g.True(found)
-	g.Eq(ns.ID, "3f2b0000")
-
-	ns, found, err = store.ResolveNamespace(list, "9c")
-	g.E(err)
-	g.True(found)
-	g.Eq(ns.ID, "9c000000")
-
-	_, found, err = store.ResolveNamespace(list, "nope")
-	g.E(err)
-	g.False(found)
-
-	// An ambiguous value is an error naming the candidates.
-	_, _, err = store.ResolveNamespace(list, "3f")
-	g.Err(err)
-	g.Has(err.Error(), nsWork)
-	g.Has(err.Error(), "play")
-
-	_, _, err = store.ResolveNamespace(list, nsWork)
-	g.Err(err)
-	g.Has(err.Error(), devbox)
-}
-
-// Only namespaces that share a name get a suffix: the host they live on, or a
-// short id when the hosts clash too.
-func TestDisplayNames(t *testing.T) {
-	g := got.T(t)
-
-	list := []store.Namespace{
-		{ID: "aaaa1", Name: nsWork},
-		{ID: "bbbb1", Name: nsWork, Remote: &store.Remote{Host: devbox}},
-		{ID: "cccc1", Name: "solo"},
-		{ID: "dddd1", Name: "ubuntu", Remote: &store.Remote{Host: "vm"}},
-		{ID: "eeee1", Name: "ubuntu", Remote: &store.Remote{Host: "vm"}},
-	}
-
-	names := store.DisplayNames(list, "laptop")
-	g.Eq(names["aaaa1"], "work (laptop)")
-	g.Eq(names["bbbb1"], "work (devbox)")
-	g.Eq(names["cccc1"], "solo")
-	g.Eq(names["dddd1"], "ubuntu (dddd)")
-	g.Eq(names["eeee1"], "ubuntu (eeee)")
-}
-
 func TestPrune(t *testing.T) {
 	g, st := setup(t)
 	g.E(st.SaveSession(sess("live", "live", nsDef, 1)))

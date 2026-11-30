@@ -17,7 +17,7 @@ func sized(g got.G, t *testing.T) Model {
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: sessWeb, Namespace: nsDefault}))
 	g.E(st.SaveSession(store.Session{ID: "s2", Name: sessAPI, Namespace: nsDefault}))
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 
 	return send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 }
@@ -86,7 +86,7 @@ func TestPickerSessionDir(t *testing.T) {
 		g.E(st.SaveSession(store.Session{ID: name, Name: name, Namespace: nsDefault, Cwd: cwd}))
 	}
 
-	m := New(st, fakeCtrl{})
+	m := New(newAPI(st))
 	m.home = "/home/u"
 	m.showMenu()
 

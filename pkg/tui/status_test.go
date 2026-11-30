@@ -67,7 +67,7 @@ func TestModelStatusScreen(t *testing.T) {
 	g := got.T(t)
 	st := statusStore(g, t)
 
-	m := openStatus(send(New(st, sessCtrl{id: curID, name: curName}), wide))
+	m := openStatus(send(New(newAPI(st)).WithCurrentSession("", curID, curName), wide))
 	g.Eq(m.mode, modeStatus)
 
 	v := m.View().Content
@@ -100,7 +100,7 @@ func TestModelStatusScreen(t *testing.T) {
 func TestModelStatusAllNamespaces(t *testing.T) {
 	g := got.T(t)
 
-	m := openStatus(send(New(statusStore(g, t), fakeCtrl{}).WithNamespace(store.AllNamespaces), wide))
+	m := openStatus(send(New(newAPI(statusStore(g, t))).WithNamespace(store.AllNamespaces), wide))
 
 	v := m.View().Content
 	g.Has(v, "Sessions in all namespaces")
@@ -114,7 +114,7 @@ func TestModelStatusAllNamespaces(t *testing.T) {
 func TestModelStatusEmpty(t *testing.T) {
 	g := got.T(t)
 
-	v := openStatus(New(newStore(g, t), fakeCtrl{})).View().Content
+	v := openStatus(New(newAPI(newStore(g, t)))).View().Content
 	g.Has(v, "0 running · 0 in default")
 	g.Has(v, "none")
 }

@@ -122,40 +122,56 @@ func DecodeResize(p []byte) (Resize, error) {
 }
 
 // SwitchTarget is the payload of MsgSwitch/MsgSwitchTo: the session to re-attach
-// to and its display name (for the relay's status notice). The relay always
-// replays the target's last window, so there is nothing to say about history.
+// to — its namespace and id — and its display name (for the relay's status
+// notice). The relay always replays the target's last window, so there is
+// nothing to say about history.
 type SwitchTarget struct {
+	NS   string
 	ID   string
 	Name string
 }
 
-// Encode serializes the SwitchTarget payload: the id length, then the id bytes
-// followed by the name bytes. The id is length-prefixed so the name (variable
-// length, may be empty) can trail it.
+// Encode serializes the SwitchTarget payload: the namespace and the id, each
+// length-prefixed, then the name bytes, which take whatever is left (so the
+// name may be empty).
 func (s SwitchTarget) Encode() []byte {
-	b := make([]byte, 2+len(s.ID)+len(s.Name))
-	binary.BigEndian.PutUint16(b, uint16(len(s.ID)))
-	n := copy(b[2:], s.ID)
-	copy(b[2+n:], s.Name)
+	b := make([]byte, 0, 4+len(s.NS)+len(s.ID)+len(s.Name))
+	b = binary.BigEndian.AppendUint16(b, uint16(len(s.NS)))
+	b = append(b, s.NS...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(s.ID)))
+	b = append(b, s.ID...)
 
-	return b
+	return append(b, s.Name...)
 }
 
 // DecodeSwitchTarget parses a SwitchTarget payload.
 func DecodeSwitchTarget(p []byte) (SwitchTarget, error) {
+	ns, rest, err := cutString(p)
+	if err != nil {
+		return SwitchTarget{}, err
+	}
+
+	id, rest, err := cutString(rest)
+	if err != nil {
+		return SwitchTarget{}, err
+	}
+
+	return SwitchTarget{NS: ns, ID: id, Name: string(rest)}, nil
+}
+
+// cutString reads one length-prefixed string off the front of p, returning it
+// and what follows.
+func cutString(p []byte) (string, []byte, error) {
 	if len(p) < 2 {
-		return SwitchTarget{}, fmt.Errorf("proto: short switch payload: %d", len(p))
+		return "", nil, fmt.Errorf("proto: short payload: %d", len(p))
 	}
 
-	idLen := int(binary.BigEndian.Uint16(p))
-	if len(p) < 2+idLen {
-		return SwitchTarget{}, fmt.Errorf("proto: short switch payload: %d", len(p))
+	n := int(binary.BigEndian.Uint16(p))
+	if len(p) < 2+n {
+		return "", nil, fmt.Errorf("proto: short payload: %d", len(p))
 	}
 
-	return SwitchTarget{
-		ID:   string(p[2 : 2+idLen]),
-		Name: string(p[2+idLen:]),
-	}, nil
+	return string(p[2 : 2+n]), p[2+n:], nil
 }
 
 // writeFrame writes one length-prefixed frame to w.

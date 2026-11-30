@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/proto"
 )
 
 // stats is the snapshot the /status screen shows. It is taken once, when the
@@ -45,32 +45,29 @@ type statRow struct {
 func (m *Model) showStatus() {
 	m.mode = modeStatus
 
-	all, _ := m.st.ListSessions()
-	names := m.namespaces()
-	p := m.st.Paths()
+	st, err := m.api.Status(m.ns)
+	if err != nil {
+		m.status = err.Error()
+	}
 
 	s := stats{
-		total:      len(all),
-		namespaces: len(names),
-		disk:       m.st.DiskUsage(),
-		home:       p.Home,
-		sockets:    p.Runtime,
+		total:      st.Sessions,
+		namespaces: st.Namespaces,
+		disk:       st.Disk,
+		home:       st.Home,
+		sockets:    st.Sockets,
 		ns:         m.ns,
 		nsLabel:    m.nsLabel(m.ns),
 	}
 
-	for _, sess := range all {
-		if m.ns != store.AllNamespaces && sess.Namespace != m.ns {
-			continue
-		}
-
+	for _, r := range st.Rows {
 		s.rows = append(s.rows, statRow{
-			name:    sess.Name,
-			ns:      m.nsLabel(sess.Namespace),
-			pid:     sess.PID,
-			current: sess.ID == m.curSessionID,
-			created: sess.CreatedAt,
-			disk:    m.st.SessionDiskUsage(sess.ID),
+			name:    r.Name,
+			ns:      m.nsLabel(r.Namespace),
+			pid:     r.PID,
+			current: r.ID == m.curSessionID,
+			created: r.CreatedAt,
+			disk:    r.Disk,
 		})
 	}
 
@@ -86,7 +83,7 @@ func (m Model) viewStatus(now time.Time) string {
 	var b strings.Builder
 
 	running := strconv.Itoa(s.total) + " running"
-	if s.ns != store.AllNamespaces {
+	if s.ns != proto.AllNamespaces {
 		running += " · " + strconv.Itoa(len(s.rows)) + " in " + s.nsLabel
 	}
 
@@ -103,7 +100,7 @@ func (m Model) viewStatus(now time.Time) string {
 	writeSection(&b, "Overview", overview)
 
 	title := "Sessions in " + s.nsLabel
-	if s.ns == store.AllNamespaces {
+	if s.ns == proto.AllNamespaces {
 		title = "Sessions in all namespaces"
 	}
 
@@ -127,7 +124,7 @@ func (m Model) viewStatus(now time.Time) string {
 func (m Model) statusTable(now time.Time) string {
 	th := styles()
 	s := m.stats
-	allNS := s.ns == store.AllNamespaces
+	allNS := s.ns == proto.AllNamespaces
 
 	head := []string{"name"}
 	if allNS {

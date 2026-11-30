@@ -1,6 +1,6 @@
 //go:build windows
 
-package app
+package server
 
 import "golang.org/x/sys/windows"
 

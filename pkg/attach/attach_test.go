@@ -19,6 +19,26 @@ import (
 	"github.com/ysmood/tm/pkg/store"
 )
 
+// sockDialer opens attach streams the way the server does for a local session:
+// it dials the socket addrOf names for the session and sends the attach frame.
+func sockDialer(addrOf func(id string) string) Dialer {
+	return func(_, id string, att proto.Attach) (*proto.Conn, error) {
+		nc, err := proto.Dial(addrOf(id))
+		if err != nil {
+			return nil, err
+		}
+
+		c := proto.NewConn(nc)
+		if err := c.Write(proto.MsgAttach, att.Encode()); err != nil {
+			_ = nc.Close()
+
+			return nil, err
+		}
+
+		return c, nil
+	}
+}
+
 // relayExit captures runRelay's return values so a test goroutine can hand
 // them back over one channel.
 type relayExit struct {
@@ -115,7 +135,7 @@ func TestRelayForwardsAndDetaches(t *testing.T) {
 
 	go func() {
 		oc, _, rerr := runRelay(Options{}, inR, out, 0, false,
-			func(string) string { return addr }, "x")
+			sockDialer(func(string) string { return addr }), "", "x")
 		done <- relayExit{outcome: oc, err: rerr}
 	}()
 
@@ -164,7 +184,7 @@ func TestRelayForwardsCtrlC(t *testing.T) {
 
 	go func() {
 		oc, _, rerr := runRelay(Options{}, inR, out, 0, false,
-			func(string) string { return addr }, "x")
+			sockDialer(func(string) string { return addr }), "", "x")
 		done <- relayExit{outcome: oc, err: rerr}
 	}()
 
@@ -240,7 +260,7 @@ func TestRelayReturnsToMenuOnSessionExit(t *testing.T) {
 
 	go func() {
 		oc, _, rerr := runRelay(Options{}, inR, out, 0, false,
-			func(string) string { return addr }, "x")
+			sockDialer(func(string) string { return addr }), "", "x")
 		done <- relayExit{outcome: oc, err: rerr}
 	}()
 
@@ -304,13 +324,13 @@ func TestRelayRestoresTerminalOnSwitch(t *testing.T) {
 
 	go func() {
 		oc, _, rerr := runRelay(Options{}, inR, out, 0, false,
-			func(id string) string {
+			sockDialer(func(id string) string {
 				if id == "s2" {
 					return addr2
 				}
 
 				return addr1
-			}, "s1")
+			}), "", "s1")
 		done <- relayExit{outcome: oc, err: rerr}
 	}()
 
@@ -387,7 +407,7 @@ func TestRelayReplaysWindowRealDaemon(t *testing.T) {
 
 	go func() {
 		oc, _, rerr := runRelay(Options{Replay: true}, inR, out, 0, false,
-			func(id string) string { return proto.SockAddr(p, id) }, sess.ID)
+			sockDialer(func(id string) string { return proto.SockAddr(p, id) }), "", sess.ID)
 		done <- relayExit{outcome: oc, err: rerr}
 	}()
 

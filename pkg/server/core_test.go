@@ -1,14 +1,14 @@
 //go:build unix
 
-package app
+package server
 
-// The controller's two daemon requests — /kill-session and /clear-history — in
-// each of the four states a session can be in when one arrives: a live daemon that
+// The core's two daemon requests — /kill-session and /clear-history — in each of
+// the four states a session can be in when one arrives: a live daemon that
 // answers, a session whose process is gone, a session that is alive but whose
 // socket has vanished, and a daemon that accepts the request and then goes silent.
-// Together they are the contract of controller.request (see menu.go): only a
-// process that is really gone counts as dead, and a daemon that never answers must
-// not hang the menu.
+// Together they are the contract of Core.request (see core.go): only a process
+// that is really gone counts as dead, and a daemon that never answers must not
+// hang the menu.
 
 import (
 	"io"
@@ -32,21 +32,21 @@ const deadPID = 1 << 30
 // to have removed it — the reason /clear-history exists.
 const secretMark = "SECRET-MARK"
 
-// ctl is a controller over an isolated store, with the paths behind it.
-// testNamespace is the namespace id the controller tests file sessions under;
-// which one does not matter to them.
+// testNamespace is the namespace id the tests file sessions under; which one does
+// not matter to them.
 const testNamespace = "default"
 
+// ctl is a core over an isolated store, with the paths behind it.
 type ctl struct {
 	got.G
-	*controller
+	*Core
 
 	paths config.Paths
 	st    *store.Store
 }
 
-// newCtl builds a controller over its own store. It does not mark the test
-// parallel: the tests that shorten the package-level killTimeout must not run
+// newCtl builds a core over its own store. It does not mark the test
+// parallel: the tests that shorten the package-level KillTimeout must not run
 // alongside the ones that read it, and a non-parallel test runs to completion
 // before any parallel one starts.
 func newCtl(t *testing.T) *ctl {
@@ -64,7 +64,7 @@ func newCtl(t *testing.T) *ctl {
 
 	st := store.New(p)
 
-	return &ctl{G: g, paths: p, st: st, controller: &controller{st: st}}
+	return &ctl{G: g, paths: p, st: st, Core: NewCore(st, "")}
 }
 
 // setupCtl is newCtl for a test that leaves package state alone, so it can run
@@ -105,7 +105,7 @@ func (c *ctl) startDaemon(id string) *daemon.Daemon {
 
 // wedgeDaemon stands in for a daemon that accepts a request and then never acts on
 // it or closes: it listens on the session's socket and swallows whatever arrives.
-// killTimeout is shortened for the test, since the point is that the request gives
+// KillTimeout is shortened for the test, since the point is that the request gives
 // up at all, not how long it waits.
 func (c *ctl) wedgeDaemon(id string) {
 	c.Helper()
@@ -123,10 +123,10 @@ func (c *ctl) wedgeDaemon(id string) {
 		_, _ = io.Copy(io.Discard, conn) // ends when the requester closes its side
 	})
 
-	old := killTimeout
-	killTimeout = 200 * time.Millisecond
+	old := KillTimeout
+	KillTimeout = 200 * time.Millisecond
 
-	c.Cleanup(func() { killTimeout = old })
+	c.Cleanup(func() { KillTimeout = old })
 }
 
 // plantSecret writes content into a session's log that a clear must remove. Written
@@ -147,6 +147,16 @@ func (c *ctl) log(id string) string {
 	return string(data)
 }
 
+// reap is Reap for a test, which fails on an error.
+func (c *ctl) reap() int {
+	c.Helper()
+
+	n, err := c.Reap()
+	c.E(err)
+
+	return n
+}
+
 // KillSession on a live session asks its daemon to shut down: the shell terminates
 // and the daemon removes the session's files itself; KillSession returns only once
 // that teardown is done.
@@ -155,7 +165,7 @@ func TestControllerKillSessionLive(t *testing.T) {
 	c.save("k1", os.Getpid()) // recorded live, so the unreachable fallback can't fire
 	d := c.startDaemon("k1")
 
-	c.E(c.KillSession("k1"))
+	c.E(c.KillSession("", "k1"))
 
 	c.E(d.Wait()) // the daemon tore down in response to the kill
 
@@ -170,7 +180,7 @@ func TestControllerKillSessionDead(t *testing.T) {
 	c := setupCtl(t)
 	c.save("dead", deadPID)
 
-	c.E(c.KillSession("dead"))
+	c.E(c.KillSession("", "dead"))
 
 	_, err := c.st.GetSession("dead")
 	c.Err(err)
@@ -184,7 +194,7 @@ func TestControllerKillSessionUnreachableAlive(t *testing.T) {
 	c := setupCtl(t)
 	c.save("lost", os.Getpid())
 
-	err := c.KillSession("lost")
+	err := c.KillSession("", "lost")
 	c.Err(err)
 	c.Has(err.Error(), "alive but unreachable")
 
@@ -193,14 +203,14 @@ func TestControllerKillSessionUnreachableAlive(t *testing.T) {
 }
 
 // A daemon that accepts the kill request but never tears down must not hang the
-// menu: KillSession gives up after killTimeout and reports it, leaving the record
+// menu: KillSession gives up after KillTimeout and reports it, leaving the record
 // in place (the daemon may still be mid-shutdown).
 func TestControllerKillSessionWedged(t *testing.T) {
 	c := newCtl(t)
 	c.save("wedge", os.Getpid())
 	c.wedgeDaemon("wedge")
 
-	err := c.KillSession("wedge")
+	err := c.KillSession("", "wedge")
 	c.Err(err)
 	c.Has(err.Error(), "timed out")
 
@@ -217,7 +227,7 @@ func TestControllerClearHistoryLive(t *testing.T) {
 	c.plantSecret("c1")
 	c.startDaemon("c1")
 
-	c.E(c.ClearHistory("c1"))
+	c.E(c.ClearHistory("", "c1"))
 
 	// The secret is gone from the log (the shell may have printed a prompt since, so
 	// absence is checked rather than emptiness) and the session survives.
@@ -236,7 +246,7 @@ func TestControllerClearHistoryDead(t *testing.T) {
 	c.save("c2", deadPID)
 	c.plantSecret("c2")
 
-	c.E(c.ClearHistory("c2"))
+	c.E(c.ClearHistory("", "c2"))
 
 	c.Len(c.log("c2"), 0)
 
@@ -253,7 +263,7 @@ func TestControllerClearHistoryUnreachableAlive(t *testing.T) {
 	c.save("c3", os.Getpid())
 	c.plantSecret("c3")
 
-	err := c.ClearHistory("c3")
+	err := c.ClearHistory("", "c3")
 	c.Err(err)
 	c.Has(err.Error(), "alive but unreachable")
 
@@ -261,13 +271,13 @@ func TestControllerClearHistoryUnreachableAlive(t *testing.T) {
 }
 
 // A daemon that accepts the clear request but never acts must not hang the menu:
-// ClearHistory gives up after killTimeout and reports it.
+// ClearHistory gives up after KillTimeout and reports it.
 func TestControllerClearHistoryWedged(t *testing.T) {
 	c := newCtl(t)
 	c.save("c4", os.Getpid())
 	c.wedgeDaemon("c4")
 
-	err := c.ClearHistory("c4")
+	err := c.ClearHistory("", "c4")
 	c.Err(err)
 	c.Has(err.Error(), "timed out")
 }
@@ -288,7 +298,7 @@ func TestControllerKillSessionReusedPID(t *testing.T) {
 	c.save("ghost", os.Getpid())
 	c.staleLock("ghost")
 
-	c.E(c.KillSession("ghost"))
+	c.E(c.KillSession("", "ghost"))
 
 	_, err := c.st.GetSession("ghost")
 	c.Err(err)
@@ -305,7 +315,7 @@ func TestControllerReapReusedPID(t *testing.T) {
 	c.save("live", os.Getpid())
 	c.startDaemon("live")
 
-	c.Eq(c.Reap(), 1)
+	c.Eq(c.reap(), 1)
 
 	_, err := os.Stat(c.paths.SessionDir("ghost"))
 	c.True(os.IsNotExist(err))
@@ -322,9 +332,9 @@ func TestControllerKillSessionLostSocket(t *testing.T) {
 	c.startDaemon("lost")
 	c.E(os.Remove(c.paths.SockFile("lost")))
 
-	err := c.KillSession("lost")
+	err := c.KillSession("", "lost")
 	c.Err(err)
 	c.Has(err.Error(), "alive but unreachable")
 
-	c.Eq(c.Reap(), 0)
+	c.Eq(c.reap(), 0)
 }

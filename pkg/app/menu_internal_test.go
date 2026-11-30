@@ -6,6 +6,7 @@ import (
 
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/store"
 )
 
@@ -24,8 +25,8 @@ func TestAfterAttachErrorWithNothingToReap(t *testing.T) {
 	p := config.Paths{Home: t.TempDir(), Runtime: t.TempDir()}
 	g.E(p.EnsureDirs())
 
-	ctrl := &controller{st: store.New(p)}
-	g.Eq(afterAttachError(ctrl, errors.New("connection refused")), "session ended: connection refused")
+	api := server.NewCore(store.New(p), "")
+	g.Eq(afterAttachError(api, errors.New("connection refused")), "session ended: connection refused")
 }
 
 // TM_NAMESPACE takes a name or an id prefix; a new name makes the namespace, and
@@ -35,30 +36,31 @@ func TestResolveNamespace(t *testing.T) {
 	p := config.Paths{Home: t.TempDir()}
 	g.E(p.EnsureDirs())
 	st := store.New(p)
+	api := server.NewCore(st, "")
 
 	g.E(st.SaveNamespace(store.Namespace{ID: "3f2a-1", Name: "work"}))
 	g.E(st.SaveNamespace(store.Namespace{ID: "3f2b-1", Name: "play"}))
 
-	id, err := resolveNamespace(st, "")
+	id, err := resolveNamespace(api, "")
 	g.E(err)
 	g.Eq(id, "")
 
-	id, err = resolveNamespace(st, " work ")
+	id, err = resolveNamespace(api, " work ")
 	g.E(err)
 	g.Eq(id, "3f2a-1")
 
-	id, err = resolveNamespace(st, "3f2b")
+	id, err = resolveNamespace(api, "3f2b")
 	g.E(err)
 	g.Eq(id, "3f2b-1")
 
-	id, err = resolveNamespace(st, "*")
+	id, err = resolveNamespace(api, "*")
 	g.E(err)
 	g.Eq(id, store.AllNamespaces)
 
-	_, err = resolveNamespace(st, "3f")
+	_, err = resolveNamespace(api, "3f")
 	g.Err(err)
 
-	id, err = resolveNamespace(st, "fresh")
+	id, err = resolveNamespace(api, "fresh")
 	g.E(err)
 
 	ns, err := st.GetNamespace(id)

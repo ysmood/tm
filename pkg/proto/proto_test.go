@@ -24,6 +24,8 @@ func TestResizeRoundTrip(t *testing.T) {
 }
 
 func TestSwitchTargetRoundTrip(t *testing.T) {
+	const sid = "abc123"
+
 	g := got.T(t)
 
 	check := func(in proto.SwitchTarget) {
@@ -34,8 +36,9 @@ func TestSwitchTargetRoundTrip(t *testing.T) {
 		g.Eq(out, in)
 	}
 
-	check(proto.SwitchTarget{ID: "abc123", Name: "my session"})
-	check(proto.SwitchTarget{ID: "abc123", Name: ""}) // no name
+	check(proto.SwitchTarget{NS: "ns-1", ID: sid, Name: "my session"})
+	check(proto.SwitchTarget{ID: sid, Name: "my session"}) // no namespace
+	check(proto.SwitchTarget{ID: sid, Name: ""}) // no name
 	check(proto.SwitchTarget{ID: "", Name: "orphan"}) // no id
 }
 
@@ -47,6 +50,8 @@ func TestDecodeShortPayloads(t *testing.T) {
 	g.Err(err)
 	_, err = proto.DecodeSwitchTarget([]byte{1}) // shorter than the 2-byte id-length header
 	g.Err(err)
-	_, err = proto.DecodeSwitchTarget([]byte{0, 9, 'a'}) // header promises 9 id bytes, 1 follows
+	_, err = proto.DecodeSwitchTarget([]byte{0, 9, 'a'}) // header promises 9 namespace bytes, 1 follows
+	g.Err(err)
+	_, err = proto.DecodeSwitchTarget([]byte{0, 1, 'a', 0}) // the id header is cut short
 	g.Err(err)
 }

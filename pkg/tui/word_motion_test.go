@@ -15,7 +15,7 @@ import (
 func TestInputWordMotion(t *testing.T) {
 	g := got.T(t)
 
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 	m = send(m, ctrlKey('t')) // new-session prompt, prefilled "default-name"
 	g.Eq(m.input.Value(), "default-name")
 	g.Eq(m.input.Column(), 12) // cursor starts at the end
@@ -50,7 +50,7 @@ func TestInputWordMotion(t *testing.T) {
 func TestPickerWordMotion(t *testing.T) {
 	g := got.T(t)
 
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 	m = typeStr(m, "kill-ses")
 	g.Eq(m.pick.input.Column(), 8)
 
@@ -74,7 +74,7 @@ func TestPickerWordMotion(t *testing.T) {
 func TestInputWordDelete(t *testing.T) {
 	g := got.T(t)
 
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 	m = send(m, ctrlKey('t')) // new-session prompt, prefilled "default-name"
 
 	// Backward: "name" first, then the dash and "default".
@@ -110,7 +110,7 @@ func TestInputWordDelete(t *testing.T) {
 func TestPickerWordDelete(t *testing.T) {
 	g := got.T(t)
 
-	m := New(newStore(g, t), fakeCtrl{})
+	m := New(newAPI(newStore(g, t)))
 	m = typeStr(m, "zzz-qqq") // matches nothing
 	g.Len(m.pick.list.Items(), 0)
 
