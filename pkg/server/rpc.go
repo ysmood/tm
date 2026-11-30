@@ -15,7 +15,7 @@ var errStop = errors.New("stop")
 // serveRPC serves an rpc stream: each request is handled on its own goroutine,
 // so a slow one (a create waiting for its worker) holds up no other, and the
 // replies go back as they are ready.
-func (s *Server) serveRPC(c *proto.Conn) {
+func (s *Server) serveRPC(c *proto.Conn, scope string) {
 	c.KeepAlive(proto.PingEvery, proto.PingTimeout)
 
 	for {
@@ -33,13 +33,13 @@ func (s *Server) serveRPC(c *proto.Conn) {
 			continue
 		}
 
-		go s.answer(c, req)
+		go s.answer(c, req, scope)
 	}
 }
 
 // answer handles one request and writes its reply.
-func (s *Server) answer(c *proto.Conn, req proto.Request) {
-	result, err := s.handle(c, req)
+func (s *Server) answer(c *proto.Conn, req proto.Request, scope string) {
+	result, err := s.handle(c, req, scope)
 
 	stop := errors.Is(err, errStop)
 	if stop {
@@ -68,11 +68,18 @@ func (s *Server) answer(c *proto.Conn, req proto.Request) {
 	}
 }
 
-// handle carries out one request, returning its result.
-func (s *Server) handle(c *proto.Conn, req proto.Request) (any, error) {
+// handle carries out one request, returning its result. A caller scoped to a
+// namespace (see serveConn) has the request checked and narrowed to it first.
+func (s *Server) handle(c *proto.Conn, req proto.Request, scope string) (any, error) {
 	var a proto.Args
 	if len(req.Args) > 0 {
 		if err := json.Unmarshal(req.Args, &a); err != nil {
+			return nil, err
+		}
+	}
+
+	if scope != "" {
+		if err := s.narrow(req.Op, &a, scope); err != nil {
 			return nil, err
 		}
 	}
@@ -90,7 +97,13 @@ func (s *Server) handle(c *proto.Conn, req proto.Request) (any, error) {
 		st, err := s.core.Status(a.NS)
 		st.ServerPID, st.ServerStarted = os.Getpid(), s.started
 
+		if scope != "" {
+			st.Home, st.Sockets = "", "" // this machine's business
+		}
+
 		return st, err
+	case proto.OpNamespacesList:
+		return s.namespaces(scope)
 	}
 
 	if res, ok, err := s.handleNamespaces(req.Op, a); ok {
@@ -100,28 +113,162 @@ func (s *Server) handle(c *proto.Conn, req proto.Request) (any, error) {
 	return s.handleSessions(req.Op, a)
 }
 
+// namespaces lists the namespaces a caller sees, with their state: every one
+// for a local caller, the one it came in through for a scoped one.
+func (s *Server) namespaces(scope string) ([]proto.Namespace, error) {
+	list, err := s.core.Namespaces()
+	if err != nil {
+		return nil, err
+	}
+
+	out := list[:0]
+
+	for _, ns := range list {
+		if scope != "" && ns.ID != scope {
+			continue
+		}
+
+		ns.State = s.shareState(ns.ID)
+		out = append(out, ns)
+	}
+
+	return out, nil
+}
+
+// errOutOfScope refuses what a caller that came in through a shared namespace
+// may not do: act on the machine as a whole, or manage the namespace's sharing.
+var errOutOfScope = errors.New("not allowed through a shared namespace")
+
+// narrow checks a request from a caller scoped to namespace scope, and narrows
+// it to that namespace. Such a caller can do everything a local one can within
+// the namespace, except manage its sharing or drop it — anyone holding the
+// address could otherwise lock every other holder out. This keeps the menu
+// simple; it is not a security boundary, since a shell in the namespace runs as
+// the user on this machine.
+func (s *Server) narrow(op string, a *proto.Args, scope string) error {
+	switch op {
+	case proto.OpSubscribe, proto.OpSessionsReap, proto.OpNamespacesList:
+		return nil
+	case proto.OpStatus, proto.OpSessionsList:
+		a.NS = scope
+
+		return nil
+	case proto.OpNamespacesRename:
+		if a.ID != scope {
+			return errOutOfScope
+		}
+
+		return nil
+	case proto.OpSessionsGet, proto.OpSessionsRename, proto.OpSessionsKill, proto.OpSessionsClear:
+		return s.sessionInScope(scope, a.ID)
+	case proto.OpSessionsSwitch:
+		if a.Target == nil || a.Target.NS != scope {
+			return errOutOfScope
+		}
+
+		if err := s.sessionInScope(scope, a.ID); err != nil {
+			return err
+		}
+
+		return s.sessionInScope(scope, a.Target.ID)
+	case proto.OpSessionsPropose:
+		a.NS, a.Cwd = scope, s.remoteCwd(scope)
+
+		return nil
+	case proto.OpSessionsCreate:
+		return s.narrowCreate(a, scope)
+	}
+
+	return errOutOfScope
+}
+
+// narrowCreate fills in a session created from another machine. Its shell
+// starts in the directory of the namespace's most recently created session — or
+// the home directory — with this server's environment and shell: the caller's
+// own belong to a different machine. The name, unless given, is proposed from
+// that directory.
+func (s *Server) narrowCreate(a *proto.Args, scope string) error {
+	if a.Create == nil {
+		return errors.New("create: no session")
+	}
+
+	req := proto.CreateSession{NS: scope, Name: a.Create.Name, Cwd: s.remoteCwd(scope)}
+
+	if req.Name == "" {
+		name, err := s.core.ProposeName(scope, req.Cwd)
+		if err != nil {
+			return err
+		}
+
+		req.Name = name
+	}
+
+	a.Create = &req
+
+	return nil
+}
+
+// remoteCwd is where a session created from another machine starts.
+func (s *Server) remoteCwd(ns string) string {
+	if cwd := s.core.st.LastCwd(ns); cwd != "" {
+		return cwd
+	}
+
+	home, _ := os.UserHomeDir()
+
+	return home
+}
+
+// sessionInScope refuses a session outside the namespace a scoped caller came
+// in through, as if it didn't exist.
+func (s *Server) sessionInScope(scope, id string) error {
+	if scope == "" {
+		return nil
+	}
+
+	if sess, err := s.core.st.GetSession(id); err != nil || sess.Namespace != scope {
+		return errors.New("session not found: " + id)
+	}
+
+	return nil
+}
+
 // handleNamespaces carries out the namespace requests, reporting ok=false for
 // any other.
 func (s *Server) handleNamespaces(op string, a proto.Args) (res any, ok bool, err error) {
 	switch op {
-	case proto.OpNamespacesList:
-		res, err = s.core.Namespaces()
-
-		return res, true, err
 	case proto.OpNamespacesCreate:
 		res, err = s.record(proto.EventNamespaces, func() (any, error) { return s.core.CreateNamespace(a.Name) })
 	case proto.OpNamespacesRename:
 		res, err = s.record(proto.EventNamespaces, func() (any, error) { return nil, s.core.RenameNamespace(a.ID, a.Name) })
 	case proto.OpNamespacesDrop:
-		res, err = s.record(proto.EventNamespaces, func() (any, error) { return nil, s.core.DropNamespace(a.ID) })
+		res, err = s.record(proto.EventNamespaces, func() (any, error) { return nil, s.drop(a.ID) })
 		if err == nil {
 			s.broadcast(proto.Event{Kind: proto.EventSessions})
 		}
+	case proto.OpNamespacesShare:
+		res, err = s.Share(a.ID)
+	case proto.OpNamespacesRotate:
+		res, err = s.Rotate(a.ID)
+	case proto.OpNamespacesUnshare:
+		err = s.Unshare(a.ID)
 	default:
 		return nil, false, nil
 	}
 
 	return res, true, err
+}
+
+// drop drops namespace id, first stopping sharing it. The caller holds
+// s.recordMu.
+func (s *Server) drop(id string) error {
+	if ns, err := s.core.st.GetNamespace(id); err == nil && ns.Shared && !ns.Default {
+		if err := s.unshare(id); err != nil {
+			return err
+		}
+	}
+
+	return s.core.DropNamespace(id)
 }
 
 // handleSessions carries out the session requests.

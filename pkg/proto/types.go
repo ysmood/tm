@@ -36,7 +36,24 @@ type Namespace struct {
 	Shared bool `json:"shared"`
 	// Remote is set when the namespace lives on another machine's server.
 	Remote *Remote `json:"remote,omitempty"`
+
+	// State is how a shared or remote namespace is doing right now, as the
+	// server reports it; empty when there is nothing to say. It is never stored.
+	State string `json:"state,omitempty"`
 }
+
+// Namespace states (see Namespace.State).
+const (
+	// StateStarting: a shared namespace's listener is coming up.
+	StateStarting = "starting"
+	// StateStale: a shared namespace's address pins a relay region that has
+	// changed or gone; sharing it again picks a new one.
+	StateStale = "stale"
+	// StateConnecting: a remote namespace's tunnel is coming up.
+	StateConnecting = "connecting"
+	// StateOffline: a remote namespace can't be reached.
+	StateOffline = "offline"
+)
 
 // Remote locates a namespace hosted by another server.
 type Remote struct {

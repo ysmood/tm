@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/ysmood/got"
+	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/store"
@@ -25,7 +26,7 @@ func TestAfterAttachErrorWithNothingToReap(t *testing.T) {
 	p := config.Paths{Home: t.TempDir(), Runtime: t.TempDir()}
 	g.E(p.EnsureDirs())
 
-	api := server.NewCore(store.New(p), "")
+	api := inProcess(g, store.New(p))
 	g.Eq(afterAttachError(api, errors.New("connection refused")), "session ended: connection refused")
 }
 
@@ -36,7 +37,7 @@ func TestResolveNamespace(t *testing.T) {
 	p := config.Paths{Home: t.TempDir()}
 	g.E(p.EnsureDirs())
 	st := store.New(p)
-	api := server.NewCore(st, "")
+	api := inProcess(g, st)
 
 	g.E(st.SaveNamespace(store.Namespace{ID: "3f2a-1", Name: "work"}))
 	g.E(st.SaveNamespace(store.Namespace{ID: "3f2b-1", Name: "play"}))
@@ -66,4 +67,16 @@ func TestResolveNamespace(t *testing.T) {
 	ns, err := st.GetNamespace(id)
 	g.E(err)
 	g.Eq(ns.Name, "fresh")
+}
+
+// inProcess runs a server over st in this process and connects a client to it.
+func inProcess(g got.G, st *store.Store) *client.Client {
+	srv := server.New(server.NewCore(st, ""))
+	g.Cleanup(srv.Stop)
+
+	c, err := client.Connect(srv.Dialer())
+	g.E(err)
+	g.Cleanup(func() { _ = c.Close() })
+
+	return c
 }

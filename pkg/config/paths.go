@@ -21,6 +21,11 @@ const EnvSession = "TM_SESSION"
 // empty falls back to the default namespace.
 const EnvNamespace = "TM_NAMESPACE"
 
+// EnvDERPMapURL points tm at another relay list for tailcat — say, one naming
+// relays of your own — instead of tailcat's default. It is passed to tailcat as
+// its DERP map URL.
+const EnvDERPMapURL = "TM_DERP_MAP_URL"
+
 // EnvRuntime overrides the directory holding tm's per-session unix sockets (unix
 // only). It defaults to /tmp/tm-<uid>; set it to relocate the sockets, e.g. onto a
 // per-user runtime tmpfs. It must resolve to the same path for every tm that talks
@@ -106,6 +111,12 @@ func (p Paths) SockFile(id string) string {
 // 0600 whatever the namespace: a remote one holds its tailcat address.
 func (p Paths) NamespaceFile(id string) string {
 	return filepath.Join(p.NamespaceDir(id), "meta.json")
+}
+
+// TailcatFile holds a shared namespace's tailcat keys, from which its address is
+// derived — a secret, so 0600.
+func (p Paths) TailcatFile(id string) string {
+	return filepath.Join(p.NamespaceDir(id), "tailcat.json")
 }
 
 // ReadyFile is the marker a worker writes once it is serving; the spawner polls

@@ -66,8 +66,9 @@ func TestSizeFollowsLatestClient(t *testing.T) {
 	g, _, addr := startWorker(t, "size")
 
 	a := attachClient(g, addr, 80, 24)
-	b := attachClient(g, addr, 100, 30)
+	a.run(g, "echo a-$((1+1))", "a-2") // a is attached before b is
 
+	b := attachClient(g, addr, 100, 30)
 	b.run(g, "echo $(stty size)-END", "30 100-END")
 	a.run(g, "echo $(stty size)-END", "24 80-END")
 }

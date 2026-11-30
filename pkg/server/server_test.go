@@ -34,7 +34,7 @@ func setupServer(t *testing.T) *testServer {
 	g.E(err)
 	g.Cleanup(func() { _ = os.RemoveAll(rt) })
 
-	p := config.Paths{Home: t.TempDir(), Runtime: rt}
+	p := storePaths(t, rt)
 	g.E(p.EnsureDirs())
 
 	st := store.New(p)
@@ -167,4 +167,9 @@ func TestServerStopSaysBye(t *testing.T) {
 
 	var bye *proto.ByeError
 	ts.True(errors.As(err, &bye))
+}
+
+// storePaths is a fresh home for a test, with sockets in rt.
+func storePaths(t *testing.T, rt string) config.Paths {
+	return config.Paths{Home: t.TempDir(), Runtime: rt}
 }

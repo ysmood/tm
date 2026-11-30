@@ -1,0 +1,235 @@
+//go:build unix
+
+package server
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/ysmood/got"
+	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/transport"
+	"github.com/ysmood/tm/pkg/transport/transporttest"
+)
+
+// shareEnv is a server in this process that can share namespaces through a
+// local relay, and a local client of it.
+type shareEnv struct {
+	got.G
+
+	st   *store.Store
+	srv  *Server
+	topt transport.Options
+	c    *client.Client
+}
+
+func setupShare(t *testing.T) *shareEnv {
+	g := got.T(t)
+	g.PanicAfter(2 * time.Minute)
+
+	rt, err := os.MkdirTemp("/tmp", "tmshr")
+	g.E(err)
+	g.Cleanup(func() { _ = os.RemoveAll(rt) })
+
+	st := store.New(storePaths(t, rt))
+	g.E(st.Paths().EnsureDirs())
+
+	_, err = st.EnsureDefaultNamespace()
+	g.E(err)
+
+	e := &shareEnv{G: g, st: st, topt: transport.Options{DERPMapURL: transporttest.Relay(t)}}
+	e.restart()
+
+	return e
+}
+
+// restart runs a fresh server over the same home, as after `tm server --stop`
+// and the next tm.
+func (e *shareEnv) restart() {
+	if e.srv != nil {
+		e.srv.Stop()
+	}
+
+	e.srv = New(NewCore(e.st, ""))
+	e.srv.topt = e.topt
+	e.srv.startShares()
+	e.Cleanup(e.srv.Stop)
+
+	c, err := client.Connect(e.srv.Dialer())
+	e.E(err)
+	e.Cleanup(func() { _ = c.Close() })
+	e.c = c
+}
+
+// remote connects to a shared namespace at addr, as another machine would.
+func (e *shareEnv) remote(addr string) (*client.Client, error) {
+	tun := transport.NewTunnel(addr, e.topt)
+	e.Cleanup(func() { _ = tun.Close() })
+
+	return client.Connect(func() (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		return tun.Dial(ctx)
+	})
+}
+
+func (e *shareEnv) work() proto.Namespace {
+	ns, err := e.c.CreateNamespace("work")
+	e.E(err)
+
+	return ns
+}
+
+// A shared namespace's caller sees and acts on that namespace only, and can't
+// manage its sharing or act on the machine as a whole.
+func TestSharedNamespaceScope(t *testing.T) {
+	e := setupShare(t)
+	work := e.work()
+
+	e.E(e.st.SaveSession(store.Session{ID: "w1", Name: "w1", Namespace: work.ID}))
+	e.E(e.st.SaveSession(store.Session{ID: "d1", Name: "d1", Namespace: "elsewhere"}))
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+
+	again, err := e.c.ShareNamespace(work.ID) // sharing again just shows the address
+	e.E(err)
+	e.Eq(again, addr)
+
+	info, err := os.Stat(e.st.Paths().TailcatFile(work.ID))
+	e.E(err)
+	e.Eq(info.Mode().Perm(), os.FileMode(0o600))
+
+	r, err := e.remote(addr)
+	e.E(err)
+	e.Cleanup(func() { _ = r.Close() })
+
+	list, err := r.Namespaces()
+	e.E(err)
+	e.Len(list, 1)
+	e.Eq(list[0].ID, work.ID)
+	e.Eq(r.Host(), store.HostName())
+
+	sessions, err := r.Sessions(proto.AllNamespaces)
+	e.E(err)
+	e.Len(sessions, 1)
+	e.Eq(sessions[0].ID, "w1")
+
+	_, err = r.Session("", "d1")
+	e.Err(err)
+
+	e.E(r.RenameNamespace(work.ID, "job"))
+
+	_, err = r.CreateNamespace("mine")
+	e.Has(err.Error(), "not allowed")
+	e.Has(r.DropNamespace(work.ID).Error(), "not allowed")
+	e.Has(r.UnshareNamespace(work.ID).Error(), "not allowed")
+	e.Has(r.StopServer().Error(), "not allowed")
+
+	_, err = r.Attach("", "d1", proto.Attach{})
+	e.Err(err)
+}
+
+// A shared namespace keeps its address across server restarts: its keys are
+// saved, and the new server brings its listener back up with them.
+func TestSharedAddressSurvivesRestart(t *testing.T) {
+	e := setupShare(t)
+	work := e.work()
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+
+	e.restart()
+
+	again, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+	e.Eq(again, addr)
+
+	r, err := e.remote(addr)
+	e.E(err)
+	e.E(r.Close())
+}
+
+// Rotating gives a new address and cuts off everyone connected with the old
+// one: they are told why.
+func TestRotateCutsOffClients(t *testing.T) {
+	e := setupShare(t)
+	work := e.work()
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+
+	r, err := e.remote(addr)
+	e.E(err)
+	e.Cleanup(func() { _ = r.Close() })
+
+	events := r.Events()
+	_, err = r.Namespaces()
+	e.E(err)
+
+	rotated, err := e.c.RotateNamespace(work.ID)
+	e.E(err)
+	e.Neq(rotated, addr)
+
+	select {
+	case ev := <-events:
+		e.Eq(ev.Kind, proto.EventBye)
+		e.Eq(ev.Reason, proto.ByeRotated)
+	case <-time.After(10 * time.Second):
+		e.Fail()
+	}
+
+	nr, err := e.remote(rotated)
+	e.E(err)
+	e.E(nr.Close())
+}
+
+// Unsharing cuts everyone off and forgets the keys, so sharing again makes a
+// new address.
+func TestUnshare(t *testing.T) {
+	e := setupShare(t)
+	work := e.work()
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+
+	r, err := e.remote(addr)
+	e.E(err)
+	e.Cleanup(func() { _ = r.Close() })
+
+	events := r.Events()
+	_, err = r.Namespaces()
+	e.E(err)
+
+	e.E(e.c.UnshareNamespace(work.ID))
+
+	select {
+	case ev := <-events:
+		e.Eq(ev.Reason, proto.ByeUnshared)
+	case <-time.After(10 * time.Second):
+		e.Fail()
+	}
+
+	_, err = r.Namespaces()
+
+	var bye *proto.ByeError
+	e.True(errors.As(err, &bye))
+
+	ns, err := e.st.GetNamespace(work.ID)
+	e.E(err)
+	e.False(ns.Shared)
+
+	_, err = os.Stat(e.st.Paths().TailcatFile(work.ID))
+	e.True(os.IsNotExist(err))
+
+	fresh, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+	e.Neq(fresh, addr)
+}

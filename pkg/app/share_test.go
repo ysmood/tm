@@ -1,0 +1,118 @@
+//go:build unix
+
+package app_test
+
+import (
+	"context"
+	"net"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/transport"
+	"github.com/ysmood/tm/pkg/transport/transporttest"
+)
+
+// withRelay points this installation's tm at a local relay, so sharing works
+// offline, and starts its server with that setting.
+func (e *tmEnv) withRelay(t *testing.T) transport.Options {
+	e.Helper()
+
+	opt := transport.Options{DERPMapURL: transporttest.Relay(t)}
+	e.env = append(e.env, config.EnvDERPMapURL+"="+opt.DERPMapURL)
+
+	srv := exec.Command(e.bin, "server")
+	srv.Env = e.env
+	e.E(srv.Start())
+
+	go func() { _ = srv.Wait() }()
+
+	e.True(e.serverUp(true))
+
+	return opt
+}
+
+// remoteClient connects to a shared namespace at addr through tailcat, as tm on
+// another machine does.
+func (e *tmEnv) remoteClient(addr string, opt transport.Options) *client.Client {
+	e.Helper()
+
+	tun := transport.NewTunnel(addr, opt)
+
+	e.Cleanup(func() { _ = tun.Close() })
+
+	c, err := client.Connect(func() (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		return tun.Dial(ctx)
+	})
+	e.E(err)
+	e.Cleanup(func() { _ = c.Close() })
+
+	return c
+}
+
+// A namespace shared from the menu can be used from another machine: a
+// session created there starts in the directory of the namespace's last
+// session, and its shell answers through the tunnel.
+func TestShareNamespace(t *testing.T) {
+	e := setupTM(t)
+	opt := e.withRelay(t)
+
+	dir, err := os.MkdirTemp("", "tmshare")
+	e.E(err)
+	e.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	_, err = e.client().CreateSession(proto.CreateSession{ID: "base", NS: e.ns, Name: "base", Cwd: dir})
+	e.E(err)
+
+	tm := e.start()
+	tm.must("base")
+
+	mark := tm.mark()
+	tm.write("/share" + keyEnter)
+	tm.mustFrom(mark, "anyone with its address")
+
+	mark = tm.mark()
+	tm.write(keyEnter)
+	tm.mustFrom(mark, "private SSH key")
+
+	tm.write(keyEnter) // back to the menu
+
+	addr, err := e.client().ShareNamespace(e.ns) // the same address, shown again
+	e.E(err)
+
+	remote := e.remoteClient(addr, opt)
+
+	sess, err := remote.CreateSession(proto.CreateSession{NS: e.ns})
+	e.E(err)
+	e.Eq(sess.Cwd, dir)
+	e.Neq(sess.Name, "")
+
+	conn, err := remote.Attach(e.ns, sess.ID, proto.Attach{Cols: 80, Rows: 24})
+	e.E(err)
+
+	defer func() { _ = conn.Close() }()
+
+	e.E(conn.Write(proto.MsgInput, []byte("echo REMOTE-$((6*7))\n")))
+
+	var out strings.Builder
+
+	for !strings.Contains(out.String(), "REMOTE-42") {
+		mt, payload, err := conn.Read()
+		e.E(err)
+
+		if mt == proto.MsgOutput {
+			out.Write(payload)
+		}
+	}
+
+	tm.write(keyCtrlC)
+	tm.waitExit()
+}

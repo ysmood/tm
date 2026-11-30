@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -401,6 +402,47 @@ func (s *Store) DeleteNamespace(id string) error {
 	}
 
 	return os.RemoveAll(s.paths.NamespaceDir(id))
+}
+
+// SaveSecret atomically writes a namespace's secret file (its tailcat keys),
+// readable only by the user.
+func (s *Store) SaveSecret(id string, data []byte) error {
+	return atomicWrite(s.paths.TailcatFile(id), data, 0o600)
+}
+
+// Secret reads a namespace's secret file, or returns nil when it has none.
+func (s *Store) Secret(id string) ([]byte, error) {
+	data, err := os.ReadFile(s.paths.TailcatFile(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+
+	return data, err
+}
+
+// DeleteSecret removes a namespace's secret file, so sharing it again makes a
+// new address.
+func (s *Store) DeleteSecret(id string) error {
+	err := os.Remove(s.paths.TailcatFile(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	return err
+}
+
+// LastCwd is the working directory of the most recently created session in
+// namespace ns, or "" when it has none.
+func (s *Store) LastCwd(ns string) string {
+	sessions, _ := s.ListByNamespace(ns)
+
+	for _, session := range slices.Backward(sessions) {
+		if session.Cwd != "" {
+			return session.Cwd
+		}
+	}
+
+	return ""
 }
 
 // moveSessions reassigns every session in namespace id to the default namespace.

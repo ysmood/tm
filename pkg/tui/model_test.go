@@ -58,6 +58,11 @@ func (f fakeAPI) withClear(fn func(string) error) fakeAPI {
 
 func (fakeAPI) ProposeName(string, string) (string, error) { return "default-name", nil }
 
+// The sharing requests need a running server; these tests check the menu.
+func (fakeAPI) ShareNamespace(string) (string, error)  { return "the-address", nil }
+func (fakeAPI) RotateNamespace(string) (string, error) { return "a-new-address", nil }
+func (fakeAPI) UnshareNamespace(string) error          { return nil }
+
 func (fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
 	return proto.Session{ID: "id", Namespace: req.NS}, nil
 }
@@ -1008,6 +1013,43 @@ func TestModelRenameNamespace(t *testing.T) {
 	s1, err := st.GetSession("s1")
 	g.E(err)
 	g.Eq(s1.Namespace, nsWork)
+}
+
+// /share-namespace offers to share the namespace the menu is in, then shows its
+// address; once shared, it offers to show, rotate or stop sharing it.
+func TestModelShareNamespace(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+
+	m := send(New(newAPI(st)), tea.WindowSizeMsg{Width: 100, Height: 40})
+	m = send(typeStr(m, "/share"), keyEnterMsg)
+	g.Eq(m.pickFor, pickShare)
+	g.Len(m.pick.all, 1) // not shared yet: only "share"
+
+	m = send(m, keyEnterMsg)
+	g.Eq(m.mode, modeAddress)
+	g.Has(m.View().Content, "the-address")
+	g.Has(m.View().Content, "private SSH key")
+
+	m = send(m, keyEnterMsg) // any key goes back
+	g.Eq(m.mode, modePick)
+
+	ns, err := st.GetNamespace(nsDefault)
+	g.E(err)
+
+	ns.Shared = true
+	g.E(st.SaveNamespace(ns))
+
+	m = send(typeStr(New(newAPI(st)), "/share"), keyEnterMsg)
+	g.Len(m.pick.all, 3) // show, rotate, stop
+
+	m = send(send(m, keyDownMsg), keyEnterMsg) // rotate
+	g.Has(m.View().Content, "a-new-address")
+
+	// The "*" view is no namespace to share.
+	all := send(typeStr(New(newAPI(st)).WithNamespace(proto.AllNamespaces), "/share"), keyEnterMsg)
+	g.Eq(all.pickFor, pickMenu)
+	g.Has(all.status, "pick a namespace")
 }
 
 // WithNamespace (backing the TM_NAMESPACE env var) opens the menu filtered to the

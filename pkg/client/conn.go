@@ -28,8 +28,8 @@ type Subscriber interface {
 //
 // A lost rpc stream is reopened on the next request (and at once, when events
 // are subscribed to), through the dialer — so a client whose server crashed
-// gets a fresh one. A server that said Bye stopping is not reopened: every
-// request fails with that Bye from then on.
+// gets a fresh one. A stream closed on purpose, with a Bye, is not reopened:
+// every request fails with that Bye from then on.
 type Client struct {
 	dial Dialer
 
@@ -161,14 +161,15 @@ func (c *Client) readLoop(r *rpcStream) {
 				c.push(ev)
 			}
 		case proto.MsgBye:
+			// Closed on purpose: the server stopped, or the address this client
+			// came in with was rotated or unshared. Reconnecting would only fail
+			// or be refused, so the client stays closed.
 			bye := &proto.ByeError{Reason: string(payload)}
 			r.fail(bye)
 
-			if bye.Reason == proto.ByeStopping {
-				c.mu.Lock()
-				c.stopped = bye
-				c.mu.Unlock()
-			}
+			c.mu.Lock()
+			c.stopped = bye
+			c.mu.Unlock()
 
 			c.push(proto.Event{Kind: proto.EventBye, Reason: bye.Reason})
 
@@ -357,6 +358,25 @@ func (c *Client) RenameNamespace(id, name string) error {
 // DropNamespace drops a namespace.
 func (c *Client) DropNamespace(id string) error {
 	return c.call(proto.OpNamespacesDrop, proto.Args{ID: id}, nil)
+}
+
+// ShareNamespace shares a local namespace and returns its address.
+func (c *Client) ShareNamespace(id string) (string, error) {
+	var out string
+
+	return out, c.call(proto.OpNamespacesShare, proto.Args{ID: id}, &out)
+}
+
+// RotateNamespace gives a shared namespace a new address.
+func (c *Client) RotateNamespace(id string) (string, error) {
+	var out string
+
+	return out, c.call(proto.OpNamespacesRotate, proto.Args{ID: id}, &out)
+}
+
+// UnshareNamespace stops sharing a namespace.
+func (c *Client) UnshareNamespace(id string) error {
+	return c.call(proto.OpNamespacesUnshare, proto.Args{ID: id}, nil)
 }
 
 // Sessions lists the sessions in namespace ns.

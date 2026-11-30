@@ -102,6 +102,7 @@ const (
 	cmdUseNamespace
 	cmdDropNamespace
 	cmdRenameNamespace
+	cmdShareNamespace
 	cmdStatus
 	cmdHelp
 )
@@ -131,6 +132,7 @@ var palette = []paletteCmd{
 	{cmdUseNamespace, "/use-namespace", "ctrl+g", "Ctrl-G"},
 	{cmdDropNamespace, "/drop-namespace", "", ""},
 	{cmdRenameNamespace, "/rename-namespace", "", ""},
+	{cmdShareNamespace, "/share-namespace", "", ""},
 	{cmdStatus, "/status", "", ""},
 	{cmdHelp, "/help", "", ""},
 }
@@ -189,6 +191,7 @@ const (
 	modeInput              // a free-text prompt
 	modeHelp               // the detailed help screen (/help command)
 	modeStatus             // the session overview (/status command)
+	modeAddress            // a shared namespace's address (/share-namespace)
 )
 
 // pickPurpose says what the active picker selects, so Enter dispatches correctly.
@@ -203,6 +206,7 @@ const (
 	pickUseNamespace
 	pickDropNamespace
 	pickRenameNamespace
+	pickShare
 )
 
 type inputPurpose int
@@ -272,6 +276,9 @@ type Model struct {
 
 	// stats is what the /status screen shows, snapshotted when it opens.
 	stats stats
+
+	// address is the shared namespace address the address screen shows.
+	address string
 
 	status string
 	quit   bool
@@ -649,10 +656,10 @@ func (m *Model) showNamespaces(p pickPurpose) {
 		}
 
 		label := m.nsLabel(n.ID)
-		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}}
+		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n)}
 
 		if n.ID == m.ns {
-			item.hint = currentHint
+			item.hint = strings.TrimPrefix(item.hint+", "+currentHint, ", ")
 		}
 
 		items = append(items, item)
@@ -701,7 +708,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updatePick(msg)
 		case modeInput:
 			return m.updateInput(msg)
-		case modeHelp, modeStatus:
+		case modeHelp, modeStatus, modeAddress:
 			// Any key dismisses the help or status screen back to the main menu.
 			m.showMenu()
 
@@ -875,6 +882,10 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 		if p, ok := it.payload.(nsPayload); ok {
 			return m.dropNamespace(p)
 		}
+	case pickShare:
+		if a, ok := it.payload.(shareAction); ok {
+			return m.selectShare(a)
+		}
 	case pickRenameNamespace:
 		if p, ok := it.payload.(nsPayload); ok {
 			m.pendingID, m.pendingName = p.id, p.label
@@ -899,7 +910,7 @@ func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 		return m.clearHistory(p)
 	case pickHistory:
 		return m.viewHistory(p)
-	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace:
+	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace, pickShare:
 		// Not session choosers; selectPicked never routes them here.
 	}
 
@@ -972,12 +983,8 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 		m.quit = true
 
 		return m, tea.Quit
-	case cmdUseNamespace:
-		m.showNamespaces(pickUseNamespace)
-	case cmdDropNamespace:
-		m.showNamespaces(pickDropNamespace)
-	case cmdRenameNamespace:
-		m.showNamespaces(pickRenameNamespace)
+	case cmdUseNamespace, cmdDropNamespace, cmdRenameNamespace, cmdShareNamespace:
+		m.selectNamespaceCmd(p.cmdID)
 	case cmdStatus:
 		m.showStatus()
 	case cmdHelp:
@@ -985,6 +992,20 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// selectNamespaceCmd opens what one of the namespace commands works with.
+func (m *Model) selectNamespaceCmd(id cmdID) {
+	switch id {
+	case cmdUseNamespace:
+		m.showNamespaces(pickUseNamespace)
+	case cmdDropNamespace:
+		m.showNamespaces(pickDropNamespace)
+	case cmdRenameNamespace:
+		m.showNamespaces(pickRenameNamespace)
+	case cmdShareNamespace:
+		m.showShare()
+	}
 }
 
 // killSession ends the chosen session: the controller asks its worker to shut
@@ -1247,6 +1268,8 @@ func (m Model) View() tea.View {
 		content = m.viewHelp()
 	case modeStatus:
 		content = m.viewStatus(time.Now())
+	case modeAddress:
+		content = m.viewAddress()
 	}
 
 	return tea.View{Content: content, AltScreen: false}
@@ -1393,6 +1416,7 @@ func (m Model) viewHelp() string {
 		{"/use-namespace", "switch namespace, or type a new name to create one (* shows all)"},
 		{"/drop-namespace", "delete a namespace; its sessions move to the default one"},
 		{"/rename-namespace", "rename a namespace"},
+		{"/share-namespace", "share this namespace with another machine, rotate its address, or stop"},
 		{"/status", "show how many sessions run and how much disk they use"},
 		{"/help", "show this help"},
 	})

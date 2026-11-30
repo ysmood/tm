@@ -236,6 +236,25 @@ The command is `/rename-namespace`. You just type words like `rn`, `/rn`, etc. a
 Pick the namespace, then edit its name and hit enter. Its sessions stay in it: they refer to the
 namespace by its id, which never changes.
 
+### Share namespace
+
+The command is `/share-namespace`. You just type words like `share`, `/sh`, etc. and hit enter.
+
+It shares the namespace you are in with other machines, over
+[tailcat](https://github.com/tailscale/tailcat): tm shows the namespace's address, and tm on another
+machine adds it with `/connect`. From there the namespace works in that machine's menu like one of
+its own: its sessions are listed, and attaching, creating, renaming and killing them all work.
+A session created from another machine starts in the directory of the namespace's newest session.
+
+The address is the only credential. **Anyone who has it can use the namespace's shells, as you**, so
+treat it like a private SSH key: tm shows it only on this screen and keeps it in files only you can
+read. Run `/share-namespace` again to see the address, to rotate it — everyone connected with the old
+one is cut off, and only the new one works — or to stop sharing.
+
+A namespace keeps its address across restarts of tm's server. Connections start through Tailscale's
+public relays, which see when you connect but not what you send, and go direct when the network
+allows. Set `TM_DERP_MAP_URL` to use a relay list of your own instead.
+
 ### Drop namespace
 
 The command is `/drop-namespace`. You just type words like `drop`, `dn`, `/dn`, etc. and hit enter.

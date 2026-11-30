@@ -42,6 +42,7 @@ func TestPaletteFuzzyRanksCorrectly(t *testing.T) {
 		cmdUseNamespace:    {"namespace", "un", "/u"},
 		cmdDropNamespace:   {"drop", "dn", "/dn"},
 		cmdRenameNamespace: {"rn", "/rn", "rename-n"},
+		cmdShareNamespace:  {"share", "/sh"},
 		cmdStatus:          {"status", "st", "/st", "/s"},
 		cmdHelp:            {"help", "h", "/h"},
 	} {

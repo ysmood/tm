@@ -47,6 +47,12 @@ const (
 	OpNamespacesCreate = "namespaces.create"
 	OpNamespacesRename = "namespaces.rename"
 	OpNamespacesDrop   = "namespaces.drop"
+	// OpNamespacesShare shares a local namespace, or returns the address of one
+	// already shared. OpNamespacesRotate gives it a new address, cutting off
+	// whoever holds the old one; OpNamespacesUnshare stops sharing it.
+	OpNamespacesShare   = "namespaces.share"
+	OpNamespacesUnshare = "namespaces.unshare"
+	OpNamespacesRotate  = "namespaces.rotate"
 
 	OpSessionsList    = "sessions.list"
 	OpSessionsGet     = "sessions.get"

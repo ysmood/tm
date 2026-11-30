@@ -35,6 +35,16 @@ type NamespaceAPI interface {
 	// DropNamespace drops a namespace. A local one's sessions move to the default
 	// namespace; a remote one is only forgotten.
 	DropNamespace(id string) error
+
+	// ShareNamespace shares a local namespace over tailcat and returns its
+	// address — the only credential needed to use it — or just returns the
+	// address of one already shared.
+	ShareNamespace(id string) (string, error)
+	// RotateNamespace gives a shared namespace a new address, cutting off
+	// everyone connected with the old one.
+	RotateNamespace(id string) (string, error)
+	// UnshareNamespace stops sharing a namespace, cutting everyone off.
+	UnshareNamespace(id string) error
 }
 
 // SessionAPI manages sessions.

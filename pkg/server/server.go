@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/transport"
 )
 
 // Server is the `tm server` process: one per home, owning every session's
@@ -34,6 +36,10 @@ type Server struct {
 	workers map[string]*proto.Conn
 	// incompatible is the sessions whose worker speaks another worker protocol.
 	incompatible map[string]bool
+	// shares is the tailcat listener of each shared namespace, by id (see
+	// share.go), and topt how tailcat is set up.
+	shares map[string]*share
+	topt   transport.Options
 	stopping     bool
 	stopped      chan struct{}
 
@@ -64,6 +70,7 @@ func Run(p config.Paths, exe string) error {
 	}
 
 	s := New(NewCore(store.New(p), exe))
+	s.topt = transport.Options{DERPMapURL: os.Getenv(config.EnvDERPMapURL), Logf: log.Printf}
 
 	if _, err := s.core.st.EnsureDefaultNamespace(); err != nil {
 		return err
@@ -82,6 +89,7 @@ func Run(p config.Paths, exe string) error {
 
 	log.Printf("server %d listening on %s", os.Getpid(), addr)
 
+	s.startShares()
 	s.Serve(ln)
 
 	_ = os.Remove(addr) // before the lock goes, so a successor's socket is never removed
@@ -99,6 +107,7 @@ func New(core *Core) *Server {
 		subs:         map[*proto.Conn]struct{}{},
 		workers:      map[string]*proto.Conn{},
 		incompatible: map[string]bool{},
+		shares:       map[string]*share{},
 		stopped:      make(chan struct{}),
 	}
 }
@@ -114,13 +123,25 @@ func (s *Server) Serve(ln net.Listener) {
 				return
 			}
 
-			go s.serveConn(nc)
+			go s.serveConn(nc, "")
 		}
 	}()
 
 	<-s.stopped
 
 	_ = ln.Close()
+}
+
+// Dialer opens streams to s in memory, as if over its socket: for a client
+// and a server in one process, as tests run them.
+func (s *Server) Dialer() client.Dialer {
+	return func() (net.Conn, error) {
+		a, b := net.Pipe()
+
+		go s.serveConn(b, "")
+
+		return a, nil
+	}
 }
 
 // Stop says Bye to every client stream and worker, then stops serving. The
@@ -148,6 +169,7 @@ func (s *Server) Stop() {
 	s.mu.Unlock()
 
 	sayBye(conns, proto.ByeStopping)
+	s.closeShares()
 	close(s.stopped)
 }
 
@@ -280,8 +302,10 @@ func (s *Server) watchWorker(id string, c *proto.Conn) {
 	s.broadcast(proto.Event{Kind: proto.EventSessions})
 }
 
-// serveConn answers a stream's Hello and serves it by kind.
-func (s *Server) serveConn(nc net.Conn) {
+// serveConn answers a stream's Hello and serves it by kind. scope is the
+// namespace whose tailcat listener the stream came in through ("" for the local
+// socket): such a caller sees and acts on that namespace only (see rpc.go).
+func (s *Server) serveConn(nc net.Conn, scope string) {
 	c := proto.NewConn(nc)
 	defer func() { _ = c.Close() }()
 
@@ -290,29 +314,29 @@ func (s *Server) serveConn(nc net.Conn) {
 		return
 	}
 
-	if !s.addStream(c) {
+	if !s.addStream(c, scope) {
 		_ = c.WriteString(proto.MsgBye, proto.ByeStopping)
 
 		return
 	}
 
-	defer s.dropStream(c)
+	defer s.dropStream(c, scope)
 
 	switch h.Kind {
 	case proto.KindRPC:
-		s.serveRPC(c)
+		s.serveRPC(c, scope)
 	case proto.KindAttach:
-		s.serveAttach(c)
+		s.serveAttach(c, scope)
 	case proto.KindHistory:
-		s.serveHistory(c)
+		s.serveHistory(c, scope)
 	default:
 		_ = c.WriteString(proto.MsgError, "unknown stream kind: "+h.Kind)
 	}
 }
 
-// addStream records an open client stream, reporting false once the server is
-// stopping.
-func (s *Server) addStream(c *proto.Conn) bool {
+// addStream records an open client stream — with the share it came in through,
+// if any — reporting false once the server is stopping or the share is gone.
+func (s *Server) addStream(c *proto.Conn, scope string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -320,17 +344,30 @@ func (s *Server) addStream(c *proto.Conn) bool {
 		return false
 	}
 
+	if scope != "" {
+		sh := s.shares[scope]
+		if sh == nil {
+			return false
+		}
+
+		sh.streams[c] = struct{}{}
+	}
+
 	s.streams[c] = struct{}{}
 
 	return true
 }
 
-func (s *Server) dropStream(c *proto.Conn) {
+func (s *Server) dropStream(c *proto.Conn, scope string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	delete(s.streams, c)
 	delete(s.subs, c)
+
+	if sh := s.shares[scope]; sh != nil {
+		delete(sh.streams, c)
+	}
 }
 
 // broadcast pushes ev to every subscribed rpc stream.
@@ -360,7 +397,7 @@ func (s *Server) broadcast(ev proto.Event) {
 // no buffering, so a slow client pushes back on the worker. A worker that goes
 // away without saying Exit took its session with it, so the client is told the
 // session exited.
-func (s *Server) serveAttach(c *proto.Conn) {
+func (s *Server) serveAttach(c *proto.Conn, scope string) {
 	mt, payload, err := c.Read()
 	if err != nil {
 		return
@@ -369,6 +406,12 @@ func (s *Server) serveAttach(c *proto.Conn) {
 	att, err := proto.DecodeAttach(payload)
 	if mt != proto.MsgAttach || err != nil {
 		_ = c.WriteString(proto.MsgError, "expected an attach request")
+
+		return
+	}
+
+	if err := s.sessionInScope(scope, att.ID); err != nil {
+		_ = c.WriteString(proto.MsgError, err.Error())
 
 		return
 	}
@@ -423,7 +466,7 @@ func copyFrames(dst, src *proto.Conn) (exited bool) {
 
 // serveHistory streams a session's recorded history (see Core.History) as
 // Output frames, then closes the stream.
-func (s *Server) serveHistory(c *proto.Conn) {
+func (s *Server) serveHistory(c *proto.Conn, scope string) {
 	mt, payload, err := c.Read()
 	if err != nil {
 		return
@@ -432,6 +475,12 @@ func (s *Server) serveHistory(c *proto.Conn) {
 	ref, err := proto.DecodeRef(payload)
 	if mt != proto.MsgHistory || err != nil {
 		_ = c.WriteString(proto.MsgError, "expected a history request")
+
+		return
+	}
+
+	if err := s.sessionInScope(scope, ref.ID); err != nil {
+		_ = c.WriteString(proto.MsgError, err.Error())
 
 		return
 	}

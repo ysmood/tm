@@ -13,7 +13,6 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/naming"
 	"github.com/ysmood/tm/pkg/proto"
@@ -27,8 +26,6 @@ type Core struct {
 	exe  string
 	host func() string
 }
-
-var _ client.API = (*Core)(nil)
 
 // NewCore builds a Core over st, starting session workers from exe.
 func NewCore(st *store.Store, exe string) *Core {
