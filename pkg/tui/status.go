@@ -23,10 +23,12 @@ type stats struct {
 	home       string
 	sockets    string // the socket directory; empty where there is none (Windows)
 
-	// ns is the namespace the menu is filtered to, and rows its sessions — the
-	// same ones the menu lists, so the table reads like the list it came from.
-	ns   string
-	rows []statRow
+	// ns is the namespace the menu is filtered to (its id), nsLabel how it is
+	// shown, and rows its sessions — the same ones the menu lists, so the table
+	// reads like the list it came from.
+	ns      string
+	nsLabel string
+	rows    []statRow
 }
 
 // statRow is one session in the /status table.
@@ -44,7 +46,7 @@ func (m *Model) showStatus() {
 	m.mode = modeStatus
 
 	all, _ := m.st.ListSessions()
-	names, _ := m.st.ListNamespaces()
+	names := m.namespaces()
 	p := m.st.Paths()
 
 	s := stats{
@@ -54,6 +56,7 @@ func (m *Model) showStatus() {
 		home:       p.Home,
 		sockets:    p.Runtime,
 		ns:         m.ns,
+		nsLabel:    m.nsLabel(m.ns),
 	}
 
 	for _, sess := range all {
@@ -63,7 +66,7 @@ func (m *Model) showStatus() {
 
 		s.rows = append(s.rows, statRow{
 			name:    sess.Name,
-			ns:      sess.Namespace,
+			ns:      m.nsLabel(sess.Namespace),
 			pid:     sess.PID,
 			current: sess.ID == m.curSessionID,
 			created: sess.CreatedAt,
@@ -84,7 +87,7 @@ func (m Model) viewStatus(now time.Time) string {
 
 	running := strconv.Itoa(s.total) + " running"
 	if s.ns != store.AllNamespaces {
-		running += " · " + strconv.Itoa(len(s.rows)) + " in " + s.ns
+		running += " · " + strconv.Itoa(len(s.rows)) + " in " + s.nsLabel
 	}
 
 	overview := [][2]string{
@@ -99,7 +102,7 @@ func (m Model) viewStatus(now time.Time) string {
 
 	writeSection(&b, "Overview", overview)
 
-	title := "Sessions in " + s.ns
+	title := "Sessions in " + s.nsLabel
 	if s.ns == store.AllNamespaces {
 		title = "Sessions in all namespaces"
 	}

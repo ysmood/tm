@@ -112,6 +112,7 @@ const (
 	cmdExit
 	cmdUseNamespace
 	cmdDropNamespace
+	cmdRenameNamespace
 	cmdStatus
 	cmdHelp
 )
@@ -140,6 +141,7 @@ var palette = []paletteCmd{
 	{cmdExit, "/exit", "", ""},
 	{cmdUseNamespace, "/use-namespace", "ctrl+g", "Ctrl-G"},
 	{cmdDropNamespace, "/drop-namespace", "", ""},
+	{cmdRenameNamespace, "/rename-namespace", "", ""},
 	{cmdStatus, "/status", "", ""},
 	{cmdHelp, "/help", "", ""},
 }
@@ -164,6 +166,10 @@ type menuPayload struct {
 	cmdID cmdID
 	sess  store.Session
 }
+
+// nsPayload is the data attached to a row of a namespace chooser: the
+// namespace's id, and the label it is shown with.
+type nsPayload struct{ id, label string }
 
 // newNamespacePayload is the /use-namespace picker's "create" row: choosing it
 // makes the typed namespace and switches to it. It folds what was a separate
@@ -203,6 +209,7 @@ const (
 	pickHistory
 	pickUseNamespace
 	pickDropNamespace
+	pickRenameNamespace
 )
 
 type inputPurpose int
@@ -210,13 +217,19 @@ type inputPurpose int
 const (
 	inputNewSession inputPurpose = iota
 	inputRenameSession
+	inputRenameNamespace
 )
 
 // Model is the Bubble Tea menu model.
 type Model struct {
 	st   *store.Store
 	ctrl Controller
-	ns   string
+	// ns is the id of the namespace the menu is filtered to, or
+	// store.AllNamespaces for every session.
+	ns string
+	// nsNames maps each namespace's id to the label it is shown with (see
+	// store.DisplayNames), refreshed whenever the lists are rebuilt.
+	nsNames map[string]string
 
 	// curSession is the name of the session this tm is running inside, or "" when
 	// not launched from within a session. Shown in the header as a nesting hint.
@@ -233,7 +246,7 @@ type Model struct {
 	input        textarea.Model
 	inputPurpose inputPurpose
 
-	pendingID string // session awaiting a scrollback choice or a new name
+	pendingID string // session (or namespace) awaiting a new name
 	// pendingName is that session's name as the rename prompt opened, kept so the
 	// notice printed afterwards can name both sides of the change.
 	pendingName string
@@ -276,7 +289,13 @@ const (
 
 // New builds the menu model over a store and controller.
 func New(st *store.Store, ctrl Controller) Model {
-	m := Model{st: st, ctrl: ctrl, ns: store.DefaultNamespace, input: newInput("> "), pick: newPicker()}
+	m := Model{st: st, ctrl: ctrl, input: newInput("> "), pick: newPicker()}
+	if def, err := st.EnsureDefaultNamespace(); err == nil {
+		m.ns = def.ID
+	} else {
+		m.status = err.Error()
+	}
+
 	m.curSessionID, m.curSession = ctrl.CurrentSession()
 	m.home, _ = os.UserHomeDir()
 	m.setWidth(80) // a sane default until the first WindowSizeMsg
@@ -454,10 +473,36 @@ func (m *Model) menuItems() []pickerItem {
 // sit side by side.
 func (m *Model) sessionLabel(s store.Session) string {
 	if m.ns == store.AllNamespaces {
-		return s.Name + "  (" + s.Namespace + ")"
+		return s.Name + "  (" + m.nsLabel(s.Namespace) + ")"
 	}
 
 	return s.Name
+}
+
+// namespaces lists every namespace, refreshing the labels they are shown with.
+func (m *Model) namespaces() []store.Namespace {
+	list, _ := m.st.ListNamespaces()
+	m.nsNames = store.DisplayNames(list, store.HostName())
+
+	return list
+}
+
+// nsLabel is how the namespace with the given id is shown: its display name, "*"
+// for the all-sessions view, or the id itself when it is unknown.
+func (m *Model) nsLabel(id string) string {
+	if id == store.AllNamespaces {
+		return id
+	}
+
+	if m.nsNames == nil {
+		m.namespaces()
+	}
+
+	if l, ok := m.nsNames[id]; ok {
+		return l
+	}
+
+	return id
 }
 
 // sessionDir is the directory a session's row shows after its name: where the
@@ -480,6 +525,7 @@ func (m *Model) sessionDir(s store.Session) string {
 
 // showMenu returns to the main command/session list.
 func (m *Model) showMenu() {
+	m.namespaces()
 	m.mode = modePick
 	m.pickFor = pickMenu
 	m.pick.setItems(m.menuItems())
@@ -533,19 +579,33 @@ func (m *Model) showNamespaces(p pickPurpose) {
 	m.mode = modePick
 	m.pickFor = p
 
-	names, _ := m.st.ListNamespaces()
+	list := m.namespaces()
+	names := make([]string, 0, len(list))
 
 	var items []pickerItem
 	if p == pickUseNamespace {
-		items = append(items, pickerItem{label: "* (all sessions)", text: "* all sessions", payload: store.AllNamespaces})
+		items = append(items, pickerItem{
+			label: "* (all sessions)", text: "* all sessions",
+			payload: nsPayload{id: store.AllNamespaces, label: store.AllNamespaces},
+		})
 	}
 
-	for _, n := range names {
-		if p == pickDropNamespace && n == store.DefaultNamespace {
+	for _, n := range list {
+		names = append(names, n.Name)
+
+		// The default namespace can't be dropped, so it is not offered.
+		if p == pickDropNamespace && n.Default {
 			continue
 		}
 
-		items = append(items, pickerItem{label: n, payload: n})
+		label := m.nsLabel(n.ID)
+		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}}
+
+		if n.ID == m.ns {
+			item.hint = currentHint
+		}
+
+		items = append(items, item)
 	}
 
 	m.pick.setItems(items)
@@ -754,8 +814,13 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 	case pickUseNamespace:
 		return m.selectNamespace(it.payload)
 	case pickDropNamespace:
-		if ns, ok := it.payload.(string); ok {
-			return m.dropNamespace(ns)
+		if p, ok := it.payload.(nsPayload); ok {
+			return m.dropNamespace(p)
+		}
+	case pickRenameNamespace:
+		if p, ok := it.payload.(nsPayload); ok {
+			m.pendingID, m.pendingName = p.id, p.label
+			m.enterInput(inputRenameNamespace, "Rename namespace:", m.nsName(p.id))
 		}
 	}
 
@@ -776,7 +841,7 @@ func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 		return m.clearHistory(p)
 	case pickHistory:
 		return m.viewHistory(p)
-	case pickMenu, pickUseNamespace, pickDropNamespace:
+	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace:
 		// Not session choosers; selectPicked never routes them here.
 	}
 
@@ -790,9 +855,9 @@ func (m Model) selectNamespace(payload any) (tea.Model, tea.Cmd) {
 	switch pl := payload.(type) {
 	case newNamespacePayload:
 		return m.createNamespace(pl.name)
-	case string:
-		m.ns = pl
-		m.status = "namespace: " + pl
+	case nsPayload:
+		m.ns = pl.id
+		m.status = "namespace: " + pl.label
 		m.showMenu()
 	}
 
@@ -848,6 +913,8 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 		m.showNamespaces(pickUseNamespace)
 	case cmdDropNamespace:
 		m.showNamespaces(pickDropNamespace)
+	case cmdRenameNamespace:
+		m.showNamespaces(pickRenameNamespace)
 	case cmdStatus:
 		m.showStatus()
 	case cmdHelp:
@@ -920,12 +987,12 @@ func (m Model) viewHistory(p sessPayload) (tea.Model, tea.Cmd) {
 // createNamespace makes ns and switches the active view to it. It backs the
 // /use-namespace picker's create row (choosing a typed name no namespace has
 // yet), so creating and switching are one step.
-func (m Model) createNamespace(ns string) (tea.Model, tea.Cmd) {
-	if err := m.st.CreateNamespace(ns); err != nil {
+func (m Model) createNamespace(name string) (tea.Model, tea.Cmd) {
+	if ns, err := m.st.CreateNamespace(name); err != nil {
 		m.status = err.Error()
 	} else {
-		m.ns = ns
-		m.status = "namespace: " + ns
+		m.ns = ns.ID
+		m.status = "namespace: " + ns.Name
 	}
 
 	m.showMenu()
@@ -933,27 +1000,48 @@ func (m Model) createNamespace(ns string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) dropNamespace(ns string) (tea.Model, tea.Cmd) {
-	if err := m.st.DeleteNamespace(ns); err != nil {
+func (m Model) dropNamespace(p nsPayload) (tea.Model, tea.Cmd) {
+	if err := m.st.DeleteNamespace(p.id); err != nil {
 		m.status = err.Error()
 	} else {
-		if m.ns == ns {
-			m.ns = store.DefaultNamespace
+		if m.ns == p.id {
+			m.ns = m.defaultNamespace()
 		}
 
-		m.status = "dropped namespace: " + ns
+		m.status = "dropped namespace: " + p.label
 	}
 
 	m.showMenu()
 
 	return m, nil
+}
+
+// nsName is the bare name of the namespace with the given id (what a rename
+// starts from), or "" when it is unknown.
+func (m Model) nsName(id string) string {
+	ns, err := m.st.GetNamespace(id)
+	if err != nil {
+		return ""
+	}
+
+	return ns.Name
+}
+
+// defaultNamespace is the id of the namespace tm starts in.
+func (m Model) defaultNamespace() string {
+	def, err := m.st.EnsureDefaultNamespace()
+	if err != nil {
+		return ""
+	}
+
+	return def.ID
 }
 
 // targetNamespace is the namespace new sessions land in; "*" is a view, so new
 // sessions there default to the default namespace.
 func (m Model) targetNamespace() string {
 	if m.ns == store.AllNamespaces {
-		return store.DefaultNamespace
+		return m.defaultNamespace()
 	}
 
 	return m.ns
@@ -1051,6 +1139,27 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 		}
 
 		return m, m.printNotice(attach.RenamedSessionNotice(old, val))
+	case inputRenameNamespace:
+		return m.renameNamespace(val)
+	}
+
+	return m, nil
+}
+
+// renameNamespace renames the namespace picked in the /rename-namespace chooser.
+// A rejected name keeps the prompt open with the reason in the header, as a
+// session rename does.
+func (m Model) renameNamespace(val string) (tea.Model, tea.Cmd) {
+	if err := m.st.RenameNamespace(m.pendingID, val); err != nil {
+		m.status = err.Error()
+
+		return m, nil
+	}
+
+	m.showMenu()
+
+	if m.nsLabel(m.pendingID) != m.pendingName {
+		m.status = "renamed namespace: " + m.pendingName + " → " + m.nsLabel(m.pendingID)
 	}
 
 	return m, nil
@@ -1096,7 +1205,7 @@ func (m Model) viewPick() string {
 func (m Model) headerTitle() string {
 	th := styles()
 
-	title := th.dim.Render("namespace: ") + th.item.Render(m.ns)
+	title := th.dim.Render("namespace: ") + th.item.Render(m.nsLabel(m.ns))
 	if m.curSession != "" {
 		title = th.dim.Render("session: ") + th.item.Render(m.curSession) + th.dim.Render(" · ") + title
 	}
@@ -1218,7 +1327,8 @@ func (m Model) viewHelp() string {
 		{"/detach-session", "detach back to the menu; the session keeps running (shown inside a session)"},
 		{"/exit", "leave tm; every session keeps running"},
 		{"/use-namespace", "switch namespace, or type a new name to create one (* shows all)"},
-		{"/drop-namespace", "delete a namespace"},
+		{"/drop-namespace", "delete a namespace; its sessions move to the default one"},
+		{"/rename-namespace", "rename a namespace"},
 		{"/status", "show how many sessions run and how much disk they use"},
 		{"/help", "show this help"},
 	})

@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+	"uuid"
 
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/naming"
 )
 
 // errNotFound is returned when a session id has no metadata file. Unexported: no
@@ -168,82 +171,263 @@ func (s *Store) ListByNamespace(ns string) ([]Session, error) {
 	return out, nil
 }
 
-// CreateNamespace creates a marker so an empty namespace persists in listings.
-func (s *Store) CreateNamespace(name string) error {
-	if name == "" || name == AllNamespaces {
-		return errors.New("invalid namespace name")
+// errNoDefault is returned by DefaultNamespace before EnsureDefaultNamespace has
+// made one.
+var errNoDefault = errors.New("no default namespace")
+
+// SaveNamespace atomically writes a namespace's metadata file.
+func (s *Store) SaveNamespace(ns Namespace) error {
+	data, err := json.MarshalIndent(ns, "", "  ")
+	if err != nil {
+		return err
 	}
 
-	return atomicWrite(s.paths.NamespaceFile(name), nil, 0o600)
+	return atomicWrite(s.paths.NamespaceFile(ns.ID), data, 0o600)
 }
 
-// DeleteNamespace reassigns the namespace's sessions to DefaultNamespace, then
-// removes the marker. The default and "*" namespaces cannot be dropped.
-func (s *Store) DeleteNamespace(name string) error {
-	if name == DefaultNamespace || name == AllNamespaces || name == "" {
-		return errors.New("cannot drop this namespace")
+// GetNamespace reads one namespace by id.
+func (s *Store) GetNamespace(id string) (Namespace, error) {
+	if id == "" || id == AllNamespaces {
+		return Namespace{}, errors.New("namespace not found: " + id)
 	}
 
-	sessions, err := s.ListByNamespace(name)
+	var ns Namespace
+
+	data, err := os.ReadFile(s.paths.NamespaceFile(id))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Namespace{}, errors.New("namespace not found: " + id)
+		}
+
+		return Namespace{}, err
+	}
+
+	if err := json.Unmarshal(data, &ns); err != nil {
+		return Namespace{}, err
+	}
+
+	return ns, nil
+}
+
+// ListNamespaces returns every namespace this home knows, local and remote,
+// sorted by name (then id, so the order is stable). A directory with no readable
+// metadata is skipped, like a half-written session.
+func (s *Store) ListNamespaces() ([]Namespace, error) {
+	entries, err := os.ReadDir(s.paths.Namespaces())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+
+		return nil, err
+	}
+
+	var out []Namespace
+
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+
+		ns, err := s.GetNamespace(e.Name())
+		if err != nil {
+			continue
+		}
+
+		out = append(out, ns)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].ID < out[j].ID
+		}
+
+		return out[i].Name < out[j].Name
+	})
+
+	return out, nil
+}
+
+// DefaultNamespace returns the local namespace tm starts in. Should two claim it
+// (two processes racing to create it on a fresh home), the oldest wins, so every
+// reader agrees.
+func (s *Store) DefaultNamespace() (Namespace, error) {
+	all, err := s.ListNamespaces()
+	if err != nil {
+		return Namespace{}, err
+	}
+
+	var def *Namespace
+
+	for i, ns := range all {
+		if !ns.Default || ns.IsRemote() {
+			continue
+		}
+
+		if def == nil || ns.CreatedAt.Before(def.CreatedAt) ||
+			(ns.CreatedAt.Equal(def.CreatedAt) && ns.ID < def.ID) {
+			def = &all[i]
+		}
+	}
+
+	if def == nil {
+		return Namespace{}, errNoDefault
+	}
+
+	return *def, nil
+}
+
+// EnsureDefaultNamespace returns the default namespace, creating it first on a
+// fresh home. It is named after this machine (see HostName) once, at creation:
+// the name is never recomputed, so a later rename sticks.
+func (s *Store) EnsureDefaultNamespace() (Namespace, error) {
+	if def, err := s.DefaultNamespace(); err == nil {
+		return def, nil
+	} else if !errors.Is(err, errNoDefault) {
+		return Namespace{}, err
+	}
+
+	taken, err := s.localNames("")
+	if err != nil {
+		return Namespace{}, err
+	}
+
+	ns := Namespace{
+		ID:        uuid.New().String(),
+		Name:      naming.Unique(HostName(), taken),
+		Default:   true,
+		CreatedAt: time.Now(),
+	}
+
+	return ns, s.SaveNamespace(ns)
+}
+
+// CreateNamespace makes a new, empty local namespace called name.
+func (s *Store) CreateNamespace(name string) (Namespace, error) {
+	name, err := s.checkName("", name)
+	if err != nil {
+		return Namespace{}, err
+	}
+
+	ns := Namespace{ID: uuid.New().String(), Name: name, CreatedAt: time.Now()}
+
+	return ns, s.SaveNamespace(ns)
+}
+
+// RenameNamespace changes a namespace's name. Its id, and so every session in
+// it, is untouched. A local namespace's name must stay unique among the local
+// ones; a remote namespace's name is the remote server's business, so it is
+// renamed there, not here.
+func (s *Store) RenameNamespace(id, name string) error {
+	ns, err := s.GetNamespace(id)
+	if err != nil {
+		return err
+	}
+
+	if ns.IsRemote() {
+		return errors.New("a remote namespace is renamed on the server that hosts it")
+	}
+
+	name, err = s.checkName(id, name)
+	if err != nil {
+		return err
+	}
+
+	if ns.Name == name {
+		return nil
+	}
+
+	ns.Name = name
+
+	return s.SaveNamespace(ns)
+}
+
+// checkName validates a name for the local namespace id ("" for a new one): it
+// is trimmed, must not be empty or "*", and must not be held by another local
+// namespace. It returns the trimmed name.
+func (s *Store) checkName(id, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == AllNamespaces {
+		return "", errors.New("invalid namespace name")
+	}
+
+	taken, err := s.localNames(id)
+	if err != nil {
+		return "", err
+	}
+
+	if taken[name] {
+		return "", errors.New("namespace name already in use: " + name)
+	}
+
+	return name, nil
+}
+
+// localNames is the set of names held by local namespaces other than except.
+func (s *Store) localNames(except string) (map[string]bool, error) {
+	all, err := s.ListNamespaces()
+	if err != nil {
+		return nil, err
+	}
+
+	taken := map[string]bool{}
+
+	for _, ns := range all {
+		if ns.ID != except && !ns.IsRemote() {
+			taken[ns.Name] = true
+		}
+	}
+
+	return taken, nil
+}
+
+// DeleteNamespace drops a namespace. A local namespace's sessions move to the
+// default namespace, so dropping a group loses nothing it grouped; the default
+// namespace itself can't be dropped. A remote namespace is only forgotten here.
+func (s *Store) DeleteNamespace(id string) error {
+	ns, err := s.GetNamespace(id)
+	if err != nil {
+		return err
+	}
+
+	if ns.Default {
+		return errors.New("the default namespace can't be dropped")
+	}
+
+	if !ns.IsRemote() {
+		if err := s.moveSessions(id); err != nil {
+			return err
+		}
+	}
+
+	return os.RemoveAll(s.paths.NamespaceDir(id))
+}
+
+// moveSessions reassigns every session in namespace id to the default namespace.
+func (s *Store) moveSessions(id string) error {
+	def, err := s.EnsureDefaultNamespace()
+	if err != nil {
+		return err
+	}
+
+	sessions, err := s.ListByNamespace(id)
 	if err != nil {
 		return err
 	}
 
 	for _, sess := range sessions {
-		sess.Namespace = DefaultNamespace
+		sess.Namespace = def.ID
 
-		err := s.SaveSession(sess)
-		if err != nil {
+		if err := s.SaveSession(sess); err != nil {
 			return err
 		}
-	}
-
-	if err := os.Remove(s.paths.NamespaceFile(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 
 	return nil
 }
 
-// ListNamespaces returns the union of DefaultNamespace, marker files, and
-// namespaces referenced by existing sessions, sorted.
-func (s *Store) ListNamespaces() ([]string, error) {
-	set := map[string]bool{DefaultNamespace: true}
-
-	entries, err := os.ReadDir(s.paths.Namespaces())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-
-	for _, e := range entries {
-		if !e.IsDir() {
-			set[e.Name()] = true
-		}
-	}
-
-	sessions, err := s.ListSessions()
-	if err != nil {
-		return nil, err
-	}
-
-	for _, sess := range sessions {
-		if sess.Namespace != "" {
-			set[sess.Namespace] = true
-		}
-	}
-
-	out := make([]string, 0, len(set))
-	for n := range set {
-		out = append(out, n)
-	}
-
-	sort.Strings(out)
-
-	return out, nil
-}
-
 // DiskUsage reports how many bytes tm keeps under its home: every session's
-// metadata and logs, plus the namespace markers. It is best-effort — a file that
+// metadata and logs, plus the namespaces' metadata. It is best-effort — a file that
 // vanishes or can't be read mid-walk (a session ending, the temp file of a
 // concurrent atomic write) is skipped rather than failing the count — since it
 // only feeds a summary.

@@ -360,7 +360,7 @@ func TestRelayReplaysWindowRealDaemon(t *testing.T) {
 	st := store.New(p)
 
 	sess := store.Session{
-		ID: "big1", Name: "big1", Namespace: store.DefaultNamespace,
+		ID: "big1", Name: "big1", Namespace: "default",
 		Shell: "/bin/sh", PID: 1, CreatedAt: time.Unix(1, 0),
 	}
 	g.E(st.SaveSession(sess))

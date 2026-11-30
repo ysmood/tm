@@ -32,10 +32,16 @@ func TestStatusShowsSessions(t *testing.T) {
 		return ""
 	}
 
+	// The default namespace is named after the machine.
+	def, err := e.st.GetNamespace(e.ns)
+	e.E(err)
+
+	running := "1 running · 1 in " + def.Name
+
 	screen := tm.waitScreen(func(v *vt) bool {
-		return strings.Contains(v.visible(), "1 running · 1 in default") && row(v) != ""
+		return strings.Contains(v.visible(), running) && row(v) != ""
 	})
-	e.Desc("status screen: %s", screen.visible()).Has(screen.visible(), "1 running · 1 in default")
+	e.Desc("status screen: %s", screen.visible()).Has(screen.visible(), running)
 	e.Desc("status screen: %s", screen.visible()).Has(row(screen), " B") // a disk usage column
 
 	mark = tm.mark()

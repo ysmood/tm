@@ -781,7 +781,9 @@ func showMenu(st *store.Store, ctrl *controller, status, curID, curName string) 
 	_ = st.Prune(ctrl.sessionLive)
 
 	m := tui.New(st, ctrl)
-	if ns := strings.TrimSpace(os.Getenv(config.EnvNamespace)); ns != "" {
+	if ns, nsErr := resolveNamespace(st, os.Getenv(config.EnvNamespace)); nsErr != nil {
+		status = nsErr.Error()
+	} else if ns != "" {
 		m = m.WithNamespace(ns)
 	}
 
@@ -804,6 +806,40 @@ func showMenu(st *store.Store, ctrl *controller, status, curID, curName string) 
 	}
 
 	return model.Result(), model.Notices(), nil
+}
+
+// resolveNamespace turns the value of config.EnvNamespace into the id of the
+// namespace tm opens in, or "" for the default one. The value is a namespace's
+// name or a prefix of its id ("*" for every session); a name no namespace has
+// yet makes that namespace, so `TM_NAMESPACE=work tm` starts in work whether or
+// not it exists, and a value matching several namespaces is an error naming them.
+func resolveNamespace(st *store.Store, val string) (string, error) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", nil
+	}
+
+	if val == store.AllNamespaces {
+		return val, nil
+	}
+
+	list, err := st.ListNamespaces()
+	if err != nil {
+		return "", err
+	}
+
+	ns, found, err := store.ResolveNamespace(list, val)
+	if err != nil {
+		return "", err
+	}
+
+	if !found {
+		if ns, err = st.CreateNamespace(val); err != nil {
+			return "", err
+		}
+	}
+
+	return ns.ID, nil
 }
 
 // sessionName resolves a session id to its name for the in-session header, or ""

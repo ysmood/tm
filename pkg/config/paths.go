@@ -57,8 +57,11 @@ func New() (Paths, error) {
 // Sessions is the directory holding one directory per session.
 func (p Paths) Sessions() string { return filepath.Join(p.Home, "sessions") }
 
-// Namespaces is the directory holding namespace marker files.
+// Namespaces is the directory holding one directory per namespace.
 func (p Paths) Namespaces() string { return filepath.Join(p.Home, "namespaces") }
+
+// NamespaceDir is a namespace's own directory, named by its id.
+func (p Paths) NamespaceDir(id string) string { return filepath.Join(p.Namespaces(), id) }
 
 // SessionDir is a session's own directory: everything persistent it owns — its
 // metadata, its scrollback log, its daemon's diagnostics — lives inside, so the
@@ -97,9 +100,10 @@ func (p Paths) SockFile(id string) string {
 	return filepath.Join(p.sock(), id+".sock")
 }
 
-// NamespaceFile is the marker file path for a namespace.
-func (p Paths) NamespaceFile(name string) string {
-	return filepath.Join(p.Namespaces(), name)
+// NamespaceFile is the metadata file of the namespace with the given id. It is
+// 0600 whatever the namespace: a remote one holds its tailcat address.
+func (p Paths) NamespaceFile(id string) string {
+	return filepath.Join(p.NamespaceDir(id), "meta.json")
 }
 
 // ReadyFile is the marker a daemon writes once it is serving; the spawner polls

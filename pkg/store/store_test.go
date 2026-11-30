@@ -12,6 +12,16 @@ import (
 	"github.com/ysmood/tm/pkg/store"
 )
 
+// nsDef stands in for a namespace id where which namespace a session is in
+// does not matter.
+const nsDef = "def"
+
+// Names the namespace tests use.
+const (
+	nsWork = "work"
+	devbox = "devbox"
+)
+
 func setup(t *testing.T) (got.G, *store.Store) {
 	g := got.T(t)
 	p := config.Paths{Home: t.TempDir()}
@@ -32,7 +42,7 @@ func sess(id, name, ns string, created int64) store.Session {
 func TestSaveAndGet(t *testing.T) {
 	g, st := setup(t)
 
-	in := sess("a1", "web", store.DefaultNamespace, 1)
+	in := sess("a1", "web", nsDef, 1)
 	in.PID = 4242
 	in.Shell = "/bin/zsh"
 	g.E(st.SaveSession(in))
@@ -52,8 +62,8 @@ func TestGetMissing(t *testing.T) {
 
 func TestListSortedByCreation(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("b", "b", store.DefaultNamespace, 2)))
-	g.E(st.SaveSession(sess("a", "a", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("b", "b", nsDef, 2)))
+	g.E(st.SaveSession(sess("a", "a", nsDef, 1)))
 
 	list, err := st.ListSessions()
 	g.E(err)
@@ -71,10 +81,10 @@ func TestListEmpty(t *testing.T) {
 
 func TestNamespaceFilter(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("1", "x", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("1", "x", nsDef, 1)))
 	g.E(st.SaveSession(sess("2", "y", "work", 2)))
 
-	def, err := st.ListByNamespace(store.DefaultNamespace)
+	def, err := st.ListByNamespace(nsDef)
 	g.E(err)
 	g.Len(def, 1)
 	g.Eq(def[0].ID, "1")
@@ -86,7 +96,7 @@ func TestNamespaceFilter(t *testing.T) {
 
 func TestDeleteSession(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("z", "z", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("z", "z", nsDef, 1)))
 
 	g.E(st.DeleteSession("z"))
 	_, err := st.GetSession("z")
@@ -100,7 +110,7 @@ func TestDeleteSession(t *testing.T) {
 // off it — so a running session survives being renamed.
 func TestRenameSession(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("a1", "web", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("a1", "web", nsDef, 1)))
 
 	g.E(st.RenameSession("a1", "  api  ")) // surrounding space is trimmed
 
@@ -112,7 +122,7 @@ func TestRenameSession(t *testing.T) {
 
 func TestRenameSessionRejectsEmptyName(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("a1", "web", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("a1", "web", nsDef, 1)))
 
 	g.Err(st.RenameSession("a1", "   "))
 
@@ -131,8 +141,8 @@ func TestRenameMissingSession(t *testing.T) {
 // name it already has is a no-op rather than a self-collision.
 func TestRenameSessionNameCollision(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("a1", "web", store.DefaultNamespace, 1)))
-	g.E(st.SaveSession(sess("a2", "api", store.DefaultNamespace, 2)))
+	g.E(st.SaveSession(sess("a1", "web", nsDef, 1)))
+	g.E(st.SaveSession(sess("a2", "api", nsDef, 2)))
 	g.E(st.SaveSession(sess("w1", "other", "work", 3)))
 
 	g.Err(st.RenameSession("a1", "api")) // taken by a2
@@ -153,42 +163,199 @@ func mustGet(g got.G, st *store.Store, id string) store.Session {
 	return s
 }
 
+func nsNames(g got.G, st *store.Store) []string {
+	g.Helper()
+
+	list, err := st.ListNamespaces()
+	g.E(err)
+
+	names := make([]string, 0, len(list))
+	for _, n := range list {
+		names = append(names, n.Name)
+	}
+
+	return names
+}
+
 func TestNamespaceCreateAndList(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.CreateNamespace("work"))
-
-	ns, err := st.ListNamespaces()
+	def, err := st.EnsureDefaultNamespace()
 	g.E(err)
-	g.Has(ns, store.DefaultNamespace)
-	g.Has(ns, "work")
+	g.True(def.Default)
+	g.Eq(def.Name, store.HostName())
+
+	work, err := st.CreateNamespace(nsWork)
+	g.E(err)
+	g.Neq(work.ID, def.ID)
+	g.False(work.Default)
+
+	g.Eq(nsNames(g, st), []string{def.Name, nsWork})
+
+	// The metadata lives in the namespace's own directory, private to the user.
+	info, err := os.Stat(st.Paths().NamespaceFile(work.ID))
+	g.E(err)
+	g.Eq(info.Mode().Perm(), os.FileMode(0o600))
+	g.Eq(filepath.Dir(st.Paths().NamespaceFile(work.ID)), filepath.Join(st.Paths().Home, "namespaces", work.ID))
+
+	// Ensuring again finds the same default instead of making another.
+	again, err := st.EnsureDefaultNamespace()
+	g.E(err)
+	g.Eq(again.ID, def.ID)
+}
+
+// Local namespace names are unique, on create and on rename alike.
+func TestNamespaceNamesUnique(t *testing.T) {
+	g, st := setup(t)
+
+	work, err := st.CreateNamespace(nsWork)
+	g.E(err)
+	other, err := st.CreateNamespace("other")
+	g.E(err)
+
+	_, err = st.CreateNamespace(" work ")
+	g.Err(err)
+	_, err = st.CreateNamespace("*")
+	g.Err(err)
+	_, err = st.CreateNamespace("  ")
+	g.Err(err)
+
+	g.Err(st.RenameNamespace(other.ID, nsWork))
+	g.E(st.RenameNamespace(work.ID, nsWork)) // its own name is fine
+	g.E(st.RenameNamespace(other.ID, " play "))
+
+	got, err := st.GetNamespace(other.ID)
+	g.E(err)
+	g.Eq(got.Name, "play")
+}
+
+// A rename keeps the id, so the sessions in the namespace stay in it.
+func TestRenameNamespaceKeepsSessions(t *testing.T) {
+	g, st := setup(t)
+
+	work, err := st.CreateNamespace(nsWork)
+	g.E(err)
+	g.E(st.SaveSession(sess("s1", "s1", work.ID, 1)))
+
+	g.E(st.RenameNamespace(work.ID, "job"))
+
+	list, err := st.ListByNamespace(work.ID)
+	g.E(err)
+	g.Len(list, 1)
 }
 
 func TestDropNamespaceReassignsSessions(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.CreateNamespace("work"))
-	g.E(st.SaveSession(sess("s1", "s1", "work", 1)))
+	def, err := st.EnsureDefaultNamespace()
+	g.E(err)
 
-	g.E(st.DeleteNamespace("work"))
+	work, err := st.CreateNamespace(nsWork)
+	g.E(err)
+	g.E(st.SaveSession(sess("s1", "s1", work.ID, 1)))
+
+	g.E(st.DeleteNamespace(work.ID))
 
 	s1, err := st.GetSession("s1")
 	g.E(err)
-	g.Eq(s1.Namespace, store.DefaultNamespace)
+	g.Eq(s1.Namespace, def.ID)
 
-	ns, err := st.ListNamespaces()
-	g.E(err)
-	g.False(sliceHas(ns, "work"))
+	g.False(sliceHas(nsNames(g, st), nsWork))
+}
+
+// Dropping a remote namespace only forgets it: its sessions live on the other
+// machine, so nothing here moves.
+func TestDropRemoteNamespace(t *testing.T) {
+	g, st := setup(t)
+
+	rem := store.Namespace{ID: "r1", Name: "far", Remote: &store.Remote{Addr: "secret", Host: devbox}}
+	g.E(st.SaveNamespace(rem))
+	g.E(st.DeleteNamespace(rem.ID))
+
+	_, err := st.GetNamespace(rem.ID)
+	g.Err(err)
+	g.Err(st.RenameNamespace("r1", "x"))
 }
 
 func TestCannotDropReservedNamespaces(t *testing.T) {
 	g, st := setup(t)
-	g.Err(st.DeleteNamespace(store.DefaultNamespace))
+	def, err := st.EnsureDefaultNamespace()
+	g.E(err)
+
+	g.Err(st.DeleteNamespace(def.ID))
 	g.Err(st.DeleteNamespace(store.AllNamespaces))
+}
+
+// Should two processes race to create the default namespace on a fresh home,
+// every reader agrees on the oldest.
+func TestDefaultNamespaceRace(t *testing.T) {
+	g, st := setup(t)
+
+	g.E(st.SaveNamespace(store.Namespace{ID: "b", Name: "x", Default: true, CreatedAt: time.Unix(2, 0)}))
+	g.E(st.SaveNamespace(store.Namespace{ID: "a", Name: "x-2", Default: true, CreatedAt: time.Unix(1, 0)}))
+
+	def, err := st.DefaultNamespace()
+	g.E(err)
+	g.Eq(def.ID, "a")
+}
+
+func TestResolveNamespace(t *testing.T) {
+	g := got.T(t)
+
+	list := []store.Namespace{
+		{ID: "3f2a0000", Name: nsWork},
+		{ID: "3f2b0000", Name: "play"},
+		{ID: "9c000000", Name: nsWork, Remote: &store.Remote{Host: devbox}},
+	}
+
+	ns, found, err := store.ResolveNamespace(list, "play")
+	g.E(err)
+	g.True(found)
+	g.Eq(ns.ID, "3f2b0000")
+
+	ns, found, err = store.ResolveNamespace(list, "9c")
+	g.E(err)
+	g.True(found)
+	g.Eq(ns.ID, "9c000000")
+
+	_, found, err = store.ResolveNamespace(list, "nope")
+	g.E(err)
+	g.False(found)
+
+	// An ambiguous value is an error naming the candidates.
+	_, _, err = store.ResolveNamespace(list, "3f")
+	g.Err(err)
+	g.Has(err.Error(), nsWork)
+	g.Has(err.Error(), "play")
+
+	_, _, err = store.ResolveNamespace(list, nsWork)
+	g.Err(err)
+	g.Has(err.Error(), devbox)
+}
+
+// Only namespaces that share a name get a suffix: the host they live on, or a
+// short id when the hosts clash too.
+func TestDisplayNames(t *testing.T) {
+	g := got.T(t)
+
+	list := []store.Namespace{
+		{ID: "aaaa1", Name: nsWork},
+		{ID: "bbbb1", Name: nsWork, Remote: &store.Remote{Host: devbox}},
+		{ID: "cccc1", Name: "solo"},
+		{ID: "dddd1", Name: "ubuntu", Remote: &store.Remote{Host: "vm"}},
+		{ID: "eeee1", Name: "ubuntu", Remote: &store.Remote{Host: "vm"}},
+	}
+
+	names := store.DisplayNames(list, "laptop")
+	g.Eq(names["aaaa1"], "work (laptop)")
+	g.Eq(names["bbbb1"], "work (devbox)")
+	g.Eq(names["cccc1"], "solo")
+	g.Eq(names["dddd1"], "ubuntu (dddd)")
+	g.Eq(names["eeee1"], "ubuntu (eeee)")
 }
 
 func TestPrune(t *testing.T) {
 	g, st := setup(t)
-	g.E(st.SaveSession(sess("live", "live", store.DefaultNamespace, 1)))
-	g.E(st.SaveSession(sess("dead", "dead", store.DefaultNamespace, 2)))
+	g.E(st.SaveSession(sess("live", "live", nsDef, 1)))
+	g.E(st.SaveSession(sess("dead", "dead", nsDef, 2)))
 
 	g.E(st.Prune(func(s store.Session) bool { return s.ID == "live" }))
 
@@ -208,7 +375,7 @@ func TestSessionDirLayout(t *testing.T) {
 	g.E(p.EnsureDirs())
 	st := store.New(p)
 
-	g.E(st.SaveSession(sess("s1", "one", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("s1", "one", nsDef, 1)))
 
 	dir := filepath.Join(p.Home, "sessions", "s1")
 	g.Eq(p.SessionDir("s1"), dir)
@@ -242,7 +409,7 @@ func TestListSkipsDirWithoutMetadata(t *testing.T) {
 	g.E(p.EnsureDirs())
 	st := store.New(p)
 
-	g.E(st.SaveSession(sess("good", "good", store.DefaultNamespace, 1)))
+	g.E(st.SaveSession(sess("good", "good", nsDef, 1)))
 	g.E(os.MkdirAll(p.SessionDir("orphan"), 0o700))
 
 	list, err := st.ListSessions()
@@ -276,9 +443,10 @@ func TestDiskUsage(t *testing.T) {
 	g, st := setup(t)
 	p := st.Paths()
 
-	g.E(st.SaveSession(sess("a", "a", store.DefaultNamespace, 1)))
-	g.E(st.SaveSession(sess("b", "b", store.DefaultNamespace, 2)))
-	g.E(st.CreateNamespace("work"))
+	g.E(st.SaveSession(sess("a", "a", nsDef, 1)))
+	g.E(st.SaveSession(sess("b", "b", nsDef, 2)))
+	work, err := st.CreateNamespace("work")
+	g.E(err)
 	g.E(os.WriteFile(p.LogFile("a"), make([]byte, 1000), 0o600))
 	g.E(os.WriteFile(p.DaemonLogFile("a"), make([]byte, 24), 0o600))
 
@@ -287,7 +455,10 @@ func TestDiskUsage(t *testing.T) {
 
 	g.Eq(st.SessionDiskUsage("a"), meta.Size()+1000+24)
 	g.Eq(st.SessionDiskUsage("gone"), int64(0))
-	g.Eq(st.DiskUsage(), st.SessionDiskUsage("a")+st.SessionDiskUsage("b"))
+
+	nsMeta, err := os.Stat(p.NamespaceFile(work.ID))
+	g.E(err)
+	g.Eq(st.DiskUsage(), st.SessionDiskUsage("a")+st.SessionDiskUsage("b")+nsMeta.Size())
 
 	g.Eq(store.New(config.Paths{Home: filepath.Join(t.TempDir(), "missing")}).DiskUsage(), int64(0))
 }

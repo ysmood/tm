@@ -35,11 +35,15 @@ func setupDaemon(t *testing.T) (got.G, *store.Store, config.Paths) {
 	return g, store.New(p), p
 }
 
+// testNamespace is the namespace id the test sessions are filed under; which
+// one does not matter to a daemon.
+const testNamespace = "default"
+
 func makeSession(g got.G, st *store.Store, id string) store.Session {
 	sess := store.Session{
 		ID:        id,
 		Name:      id,
-		Namespace: store.DefaultNamespace,
+		Namespace: testNamespace,
 		Shell:     "/bin/sh",
 		PID:       1,
 		CreatedAt: time.Unix(1, 0),

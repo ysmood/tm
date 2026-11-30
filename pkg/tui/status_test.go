@@ -16,13 +16,15 @@ import (
 // usage reads the same whatever its small metadata file adds.
 func statusStore(g got.G, t *testing.T) *store.Store {
 	st := newStore(g, t)
+	seedNamespace(g, st, nsWork)
+
 	now := time.Now()
 
 	g.E(st.SaveSession(store.Session{
-		ID: curID, Name: curName, Namespace: store.DefaultNamespace, PID: 111, CreatedAt: now.Add(-90 * time.Minute),
+		ID: curID, Name: curName, Namespace: nsDefault, PID: 111, CreatedAt: now.Add(-90 * time.Minute),
 	}))
 	g.E(st.SaveSession(store.Session{
-		ID: "web", Name: sessWeb, Namespace: store.DefaultNamespace, PID: 222, CreatedAt: now.Add(-time.Minute),
+		ID: "web", Name: sessWeb, Namespace: nsDefault, PID: 222, CreatedAt: now.Add(-time.Minute),
 	}))
 	g.E(st.SaveSession(store.Session{
 		ID: "api", Name: sessAPI, Namespace: nsWork, PID: 333, CreatedAt: now,

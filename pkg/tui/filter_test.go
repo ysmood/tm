@@ -33,16 +33,17 @@ func TestPaletteFuzzyRanksCorrectly(t *testing.T) {
 	}
 
 	for want, queries := range map[cmdID][]string{
-		cmdNewSession:    {"new", "n", "ns", "/n", "/ns"},
-		cmdRenameSession: {"rename", "rs", "/r"},
-		cmdKillSession:   {"kill", "ks", "/k"},
-		cmdClearHistory:  {"clear", "ch", "/c"},
-		cmdHistory:       {"history", "hi", "/hi"},
-		cmdDetachSession: {"detach", "ds", "/d", "/ds"},
-		cmdUseNamespace:  {"namespace", "un", "/u"},
-		cmdDropNamespace: {"drop", "dn", "/dn"},
-		cmdStatus:        {"status", "st", "/st", "/s"},
-		cmdHelp:          {"help", "h", "/h"},
+		cmdNewSession:      {"new", "n", "ns", "/n", "/ns"},
+		cmdRenameSession:   {"rename", "rs", "/r"},
+		cmdKillSession:     {"kill", "ks", "/k"},
+		cmdClearHistory:    {"clear", "ch", "/c"},
+		cmdHistory:         {"history", "hi", "/hi"},
+		cmdDetachSession:   {"detach", "ds", "/d", "/ds"},
+		cmdUseNamespace:    {"namespace", "un", "/u"},
+		cmdDropNamespace:   {"drop", "dn", "/dn"},
+		cmdRenameNamespace: {"rn", "/rn", "rename-n"},
+		cmdStatus:          {"status", "st", "/st", "/s"},
+		cmdHelp:            {"help", "h", "/h"},
 	} {
 		for _, q := range queries {
 			check(q, want)

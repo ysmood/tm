@@ -33,6 +33,10 @@ const deadPID = 1 << 30
 const secretMark = "SECRET-MARK"
 
 // ctl is a controller over an isolated store, with the paths behind it.
+// testNamespace is the namespace id the controller tests file sessions under;
+// which one does not matter to them.
+const testNamespace = "default"
+
 type ctl struct {
 	got.G
 	*controller
@@ -79,7 +83,7 @@ func (c *ctl) save(id string, pid int) {
 	c.Helper()
 
 	c.E(c.st.SaveSession(store.Session{
-		ID: id, Name: id, Namespace: store.DefaultNamespace,
+		ID: id, Name: id, Namespace: testNamespace,
 		PID: pid, CreatedAt: time.Unix(1, 0),
 	}))
 }

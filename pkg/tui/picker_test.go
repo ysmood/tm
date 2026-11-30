@@ -14,8 +14,8 @@ import (
 // renders against a real viewport (the unit tests otherwise never call View).
 func sized(g got.G, t *testing.T) Model {
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "s1", Name: sessWeb, Namespace: store.DefaultNamespace}))
-	g.E(st.SaveSession(store.Session{ID: "s2", Name: sessAPI, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "s1", Name: sessWeb, Namespace: nsDefault}))
+	g.E(st.SaveSession(store.Session{ID: "s2", Name: sessAPI, Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{})
 
@@ -83,7 +83,7 @@ func TestPickerSessionDir(t *testing.T) {
 	st := newStore(g, t)
 
 	for name, cwd := range map[string]string{sessWeb: "/home/u/repos/web", sessAPI: "/srv/api", "root": "/home/u"} {
-		g.E(st.SaveSession(store.Session{ID: name, Name: name, Namespace: store.DefaultNamespace, Cwd: cwd}))
+		g.E(st.SaveSession(store.Session{ID: name, Name: name, Namespace: nsDefault, Cwd: cwd}))
 	}
 
 	m := New(st, fakeCtrl{})

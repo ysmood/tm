@@ -172,6 +172,9 @@ type tmEnv struct {
 	st    *store.Store
 	bin   string
 	env   []string
+	// ns is the id of the default namespace, the one the menu opens in, so the
+	// sessions spawn makes are the ones it lists.
+	ns string
 }
 
 // setupTM prepares an isolated tm installation for an end-to-end test and runs
@@ -197,6 +200,11 @@ func setupTM(t *testing.T) *tmEnv {
 
 	e := &tmEnv{G: g, paths: paths, st: store.New(paths), bin: bin, env: childEnv(paths)}
 	e.killLeftoverDaemons()
+
+	def, err := e.st.EnsureDefaultNamespace()
+	g.E(err)
+
+	e.ns = def.ID
 
 	return e
 }
@@ -237,7 +245,7 @@ func (e *tmEnv) spawn(ids ...string) int {
 
 	for _, id := range ids {
 		sess := store.Session{
-			ID: id, Name: id, Namespace: store.DefaultNamespace,
+			ID: id, Name: id, Namespace: e.ns,
 			Shell: testShell, CreatedAt: time.Unix(1, 0),
 		}
 

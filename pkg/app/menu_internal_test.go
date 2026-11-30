@@ -27,3 +27,41 @@ func TestAfterAttachErrorWithNothingToReap(t *testing.T) {
 	ctrl := &controller{st: store.New(p)}
 	g.Eq(afterAttachError(ctrl, errors.New("connection refused")), "session ended: connection refused")
 }
+
+// TM_NAMESPACE takes a name or an id prefix; a new name makes the namespace, and
+// an ambiguous value is an error naming the candidates.
+func TestResolveNamespace(t *testing.T) {
+	g := got.T(t)
+	p := config.Paths{Home: t.TempDir()}
+	g.E(p.EnsureDirs())
+	st := store.New(p)
+
+	g.E(st.SaveNamespace(store.Namespace{ID: "3f2a-1", Name: "work"}))
+	g.E(st.SaveNamespace(store.Namespace{ID: "3f2b-1", Name: "play"}))
+
+	id, err := resolveNamespace(st, "")
+	g.E(err)
+	g.Eq(id, "")
+
+	id, err = resolveNamespace(st, " work ")
+	g.E(err)
+	g.Eq(id, "3f2a-1")
+
+	id, err = resolveNamespace(st, "3f2b")
+	g.E(err)
+	g.Eq(id, "3f2b-1")
+
+	id, err = resolveNamespace(st, "*")
+	g.E(err)
+	g.Eq(id, store.AllNamespaces)
+
+	_, err = resolveNamespace(st, "3f")
+	g.Err(err)
+
+	id, err = resolveNamespace(st, "fresh")
+	g.E(err)
+
+	ns, err := st.GetNamespace(id)
+	g.E(err)
+	g.Eq(ns.Name, "fresh")
+}

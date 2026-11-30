@@ -25,6 +25,9 @@ const (
 	sessWeb = "webserver"
 	sessAPI = "api"
 	nsWork  = "work"
+	// nsDefault is the id (and name) of the default namespace every test store
+	// starts with (see newStore).
+	nsDefault = "default"
 )
 
 // fakeCtrl is a no-op Controller for driving the model in tests.
@@ -61,7 +64,16 @@ func newStore(g got.G, t *testing.T) *store.Store {
 	p := config.Paths{Home: t.TempDir(), Runtime: t.TempDir()}
 	g.E(p.EnsureDirs())
 
-	return store.New(p)
+	st := store.New(p)
+	g.E(st.SaveNamespace(store.Namespace{ID: nsDefault, Name: nsDefault, Default: true}))
+
+	return st
+}
+
+// seedNamespace adds a local namespace whose id is its name, so a test can refer
+// to it by either.
+func seedNamespace(g got.G, st *store.Store, name string) {
+	g.E(st.SaveNamespace(store.Namespace{ID: name, Name: name}))
 }
 
 func send(m Model, msg tea.Msg) Model {
@@ -125,8 +137,8 @@ func TestModelShowsCurrentSession(t *testing.T) {
 func TestModelHidesCurrentSessionFromList(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: store.DefaultNamespace}))
-	g.E(st.SaveSession(store.Session{ID: "oth", Name: "other", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
+	g.E(st.SaveSession(store.Session{ID: "oth", Name: "other", Namespace: nsDefault}))
 
 	m := New(st, sessCtrl{id: curID, name: curName})
 
@@ -150,7 +162,7 @@ func TestModelHidesCurrentSessionFromList(t *testing.T) {
 func TestModelInSessionSwitchesInsteadOfNesting(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "target", Name: "target", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "target", Name: "target", Namespace: nsDefault}))
 
 	m := New(st, sessCtrl{name: curName})
 
@@ -175,7 +187,7 @@ func TestModelInSessionSwitchesInsteadOfNesting(t *testing.T) {
 func TestModelNotInSessionAttaches(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "sid", Name: "solo", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "sid", Name: "solo", Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{})
 
@@ -220,7 +232,7 @@ func TestModelRenameSession(t *testing.T) {
 
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: id, Name: before, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: id, Name: before, Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{})
 
@@ -266,7 +278,7 @@ func printedLine(cmd tea.Cmd) string {
 func TestModelRenameSessionUnchangedPrintsNothing(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "u1", Name: "epsilon", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "u1", Name: "epsilon", Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{})
 	m = send(typeStr(m, "rs"), keyEnterMsg)
@@ -288,7 +300,7 @@ func TestModelRenameCurrentSession(t *testing.T) {
 
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: id, Name: before, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: id, Name: before, Namespace: nsDefault}))
 
 	m := New(st, sessCtrl{id: id, name: before})
 	g.Eq(sessionRows(m), 0) // hidden from the attach list
@@ -316,8 +328,8 @@ func TestModelRenameSessionCollision(t *testing.T) {
 
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: id, Name: keep, Namespace: store.DefaultNamespace}))
-	g.E(st.SaveSession(store.Session{ID: "x2", Name: taken, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: id, Name: keep, Namespace: nsDefault}))
+	g.E(st.SaveSession(store.Session{ID: "x2", Name: taken, Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{})
 	m = send(typeStr(m, "rs"), keyEnterMsg)
@@ -354,7 +366,7 @@ func TestModelRenameSessionNoSessions(t *testing.T) {
 func TestModelKillSession(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "k1", Name: "doomed", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "k1", Name: "doomed", Namespace: nsDefault}))
 
 	m := New(st, killCtrl{st: st})
 
@@ -394,8 +406,8 @@ func TestModelKillSession(t *testing.T) {
 func TestModelKillCurrentSession(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: store.DefaultNamespace}))
-	g.E(st.SaveSession(store.Session{ID: "oth", Name: "other", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
+	g.E(st.SaveSession(store.Session{ID: "oth", Name: "other", Namespace: nsDefault}))
 
 	m := New(st, sessCtrl{id: curID, name: curName})
 	m = send(typeStr(m, "ks"), keyEnterMsg)
@@ -444,7 +456,7 @@ func TestModelKillSessionNoSessions(t *testing.T) {
 	g.Has(m.headerTitle(), "no sessions to kill")
 
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 
 	in := send(typeStr(New(st, sessCtrl{id: curID, name: curName}), "ks"), keyEnterMsg)
 	g.Eq(in.pickFor, pickKillSession)
@@ -461,7 +473,7 @@ func (failKillCtrl) KillSession(string) error { return errors.New("boom") }
 func TestModelKillSessionError(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "k1", Name: "sturdy", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "k1", Name: "sturdy", Namespace: nsDefault}))
 
 	m := New(st, failKillCtrl{})
 	m = send(typeStr(m, "ks"), keyEnterMsg)
@@ -508,7 +520,7 @@ func (c sessClearCtrl) ClearHistory(id string) error {
 func TestModelClearHistory(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "h1", Name: "leaky", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "h1", Name: "leaky", Namespace: nsDefault}))
 
 	var cleared []string
 
@@ -550,7 +562,7 @@ func TestModelClearHistory(t *testing.T) {
 func TestModelClearHistoryCurrentSession(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 
 	var cleared []string
 
@@ -589,7 +601,7 @@ func (failClearCtrl) ClearHistory(string) error { return errors.New("boom") }
 func TestModelClearHistoryError(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "h1", Name: "sturdy", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "h1", Name: "sturdy", Namespace: nsDefault}))
 
 	m := New(st, failClearCtrl{})
 	m = send(typeStr(m, "ch"), keyEnterMsg)
@@ -618,7 +630,7 @@ func TestModelClearHistoryNoSessions(t *testing.T) {
 func TestModelHistory(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "h1", Name: "past", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "h1", Name: "past", Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{})
 
@@ -640,7 +652,7 @@ func TestModelHistory(t *testing.T) {
 func TestModelHistoryCurrentSession(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: curID, Name: curName, Namespace: nsDefault}))
 
 	m := New(st, sessCtrl{id: curID, name: curName})
 	m = send(typeStr(m, "/history"), keyEnterMsg)
@@ -889,7 +901,7 @@ func TestModelHelpScreen(t *testing.T) {
 func TestModelHOpensHelp(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.SaveSession(store.Session{ID: "s1", Name: "hello", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "s1", Name: "hello", Namespace: nsDefault}))
 
 	m := send(typeStr(New(st, fakeCtrl{}), "h"), keyEnterMsg)
 	g.Eq(m.mode, modeHelp)
@@ -911,18 +923,18 @@ func TestModelCreateNamespace(t *testing.T) {
 	g.Has(m.View().Content, "/new-namespace work")
 
 	m = send(m, keyEnterMsg)
-	g.Eq(m.ns, nsWork)
+	g.Eq(m.nsLabel(m.ns), nsWork)
 
-	names, err := m.st.ListNamespaces()
+	ns, err := m.st.GetNamespace(m.ns)
 	g.E(err)
-	g.True(has(names, nsWork))
+	g.Eq(ns.Name, nsWork)
 }
 
 // Typing "un" then choosing a namespace switches the active filter to it.
 func TestModelUseNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.CreateNamespace(nsWork))
+	seedNamespace(g, st, nsWork)
 
 	m := New(st, fakeCtrl{})
 
@@ -942,7 +954,7 @@ func TestModelUseNamespace(t *testing.T) {
 func TestModelDropNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
-	g.E(st.CreateNamespace(nsWork))
+	seedNamespace(g, st, nsWork)
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: "s1", Namespace: nsWork}))
 
 	m := New(st, fakeCtrl{})
@@ -955,11 +967,48 @@ func TestModelDropNamespace(t *testing.T) {
 
 	// Choices exclude default; "work" is the only one.
 	m = send(m, keyEnterMsg)
-	g.Eq(m.ns, store.DefaultNamespace)
+	g.Eq(m.ns, nsDefault)
 
 	s1, err := st.GetSession("s1")
 	g.E(err)
-	g.Eq(s1.Namespace, store.DefaultNamespace)
+	g.Eq(s1.Namespace, nsDefault)
+}
+
+// /rename-namespace picks a namespace, then edits its name. The id stays, so
+// the sessions in it stay too; a name another namespace holds is refused with
+// the prompt left open.
+func TestModelRenameNamespace(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	seedNamespace(g, st, nsWork)
+	seedNamespace(g, st, "play")
+	g.E(st.SaveSession(store.Session{ID: "s1", Name: "s1", Namespace: nsWork}))
+
+	m := New(st, fakeCtrl{})
+	m = send(typeStr(m, "rn"), keyEnterMsg)
+	g.Eq(m.pickFor, pickRenameNamespace)
+
+	m = send(typeStr(m, nsWork), keyEnterMsg)
+	g.Eq(m.mode, modeInput)
+	g.Eq(m.input.Value(), nsWork) // prefilled with the current name
+
+	m.input.SetValue("play")
+	m = send(m, keyEnterMsg)
+	g.Eq(m.mode, modeInput) // taken: the prompt stays open
+	g.Has(m.status, "already in use")
+
+	m.input.SetValue("job")
+	m = send(m, keyEnterMsg)
+	g.Eq(m.mode, modePick)
+	g.Has(m.status, "work → job")
+
+	ns, err := st.GetNamespace(nsWork)
+	g.E(err)
+	g.Eq(ns.Name, "job")
+
+	s1, err := st.GetSession("s1")
+	g.E(err)
+	g.Eq(s1.Namespace, nsWork)
 }
 
 // WithNamespace (backing the TM_NAMESPACE env var) opens the menu filtered to the
@@ -967,8 +1016,9 @@ func TestModelDropNamespace(t *testing.T) {
 func TestModelWithNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
+	seedNamespace(g, st, nsWork)
 	g.E(st.SaveSession(store.Session{ID: "w1", Name: "work-sess", Namespace: nsWork}))
-	g.E(st.SaveSession(store.Session{ID: "d1", Name: "def-sess", Namespace: store.DefaultNamespace}))
+	g.E(st.SaveSession(store.Session{ID: "d1", Name: "def-sess", Namespace: nsDefault}))
 
 	m := New(st, fakeCtrl{}).WithNamespace(nsWork)
 	g.Eq(m.ns, nsWork)
@@ -985,10 +1035,11 @@ func TestModelWithNamespace(t *testing.T) {
 func TestModelWithCurrentSessionAdoptsNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
+	seedNamespace(g, st, nsWork)
 	g.E(st.SaveSession(store.Session{ID: "w1", Name: "work-sess", Namespace: nsWork}))
 
 	m := New(st, fakeCtrl{})
-	g.Eq(m.ns, store.DefaultNamespace) // a plain top-level menu starts in default
+	g.Eq(m.ns, nsDefault) // a plain top-level menu starts in default
 
 	m = m.WithCurrentSession("w1", "work-sess")
 	g.Eq(m.ns, nsWork)

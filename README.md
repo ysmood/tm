@@ -34,7 +34,8 @@ All session info is stored as plain files under a single directory (`~/.tm` by d
 override with the `TM_HOME` environment variable), one directory per session:
 
 ```
-~/.tm/sessions/<session_id>/meta.json    # name, namespace, shell, cwd, pid
+~/.tm/namespaces/<namespace_id>/meta.json  # the namespace's name
+~/.tm/sessions/<session_id>/meta.json    # name, namespace id, shell, cwd, pid
 ~/.tm/sessions/<session_id>/std.log      # the session's history: every line that scrolled off its screen
 ~/.tm/sessions/<session_id>/daemon.log   # the session's background process's own diagnostics
 ~/.tm/sessions/<session_id>/daemon.lock  # locked while the background process runs
@@ -174,24 +175,37 @@ Leaving tm prints how many sessions it left running in the background, e.g.
 The command is `/use-namespace`. You just type words like `namespace`, `un`, `/u`, etc. and hit enter.
 `Ctrl-G` runs it straight from the menu.
 
-A namespace is a way to group sessions together. When you enter tm, it uses a namespace called `default`,
-and you only see sessions under your current namespace. Pick a namespace from the list to switch to it,
-or type a name that doesn't exist yet and choose `/new-namespace <name>` to create it and switch to it
-in one step.
+A namespace is a way to group sessions together. When you enter tm, it uses the default namespace,
+which is named after your machine (its hostname, e.g. `laptop`), and you only see sessions under your
+current namespace. Pick a namespace from the list to switch to it, or type a name that doesn't exist yet
+and choose `/new-namespace <name>` to create it and switch to it in one step.
 
 If you want to see all sessions, you can switch to the `*` namespace.
 
+Each namespace has a name, which you can change, and a fixed id (a UUID). Names are unique among
+your namespaces; should two namespaces on screen ever share one, each is shown with where it lives,
+e.g. `work (devbox)`.
+
 Set the `TM_NAMESPACE` environment variable to choose the namespace tm opens in
-(instead of `default`); new sessions you create then land in it. For example,
-`TM_NAMESPACE=work tm` starts in the `work` namespace.
+(instead of the default one); new sessions you create then land in it. It takes a namespace's name
+or the first few characters of its id. For example, `TM_NAMESPACE=work tm` starts in the `work`
+namespace, creating it if there is none; a value that matches more than one namespace is refused
+with the candidates listed.
+
+### Rename namespace
+
+The command is `/rename-namespace`. You just type words like `rn`, `/rn`, etc. and hit enter.
+
+Pick the namespace, then edit its name and hit enter. Its sessions stay in it: they refer to the
+namespace by its id, which never changes.
 
 ### Drop namespace
 
 The command is `/drop-namespace`. You just type words like `drop`, `dn`, `/dn`, etc. and hit enter.
 
 Pick the namespace to remove. Its sessions are not touched — they keep running and move to the
-`default` namespace, so nothing is lost by dropping the group they were grouped under. The
-`default` namespace itself can't be dropped, so it is not offered.
+default namespace, so nothing is lost by dropping the group they were grouped under. The
+default namespace itself can't be dropped, so it is not offered.
 
 ### Show status
 
