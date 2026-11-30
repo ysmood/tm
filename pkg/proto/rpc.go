@@ -53,6 +53,8 @@ const (
 	OpNamespacesShare   = "namespaces.share"
 	OpNamespacesUnshare = "namespaces.unshare"
 	OpNamespacesRotate  = "namespaces.rotate"
+	// OpNamespacesConnect adds the remote namespace shared at Args.Addr.
+	OpNamespacesConnect = "namespaces.connect"
 
 	OpSessionsList    = "sessions.list"
 	OpSessionsGet     = "sessions.get"
@@ -75,6 +77,7 @@ type Args struct {
 	ID     string         `json:"id,omitempty"`
 	Name   string         `json:"name,omitempty"`
 	Cwd    string         `json:"cwd,omitempty"`
+	Addr   string         `json:"addr,omitempty"`
 	Target *SwitchTarget  `json:"target,omitempty"`
 	Create *CreateSession `json:"create,omitempty"`
 }

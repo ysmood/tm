@@ -38,16 +38,17 @@ func (e *tmEnv) serverPID() int {
 }
 
 // serverUp reports whether a server answers on the home's socket within the
-// wait timeout, without starting one; want false waits for none to answer.
-func (e *tmEnv) serverUp(want bool) bool {
-	return gone(func() bool {
-		nc, err := proto.Dial(proto.ServerAddr(e.paths))
-		if err == nil {
-			_ = nc.Close()
-		}
+// wait timeout, without starting one.
+func (e *tmEnv) serverUp() bool { return gone(e.serverAnswers) }
 
-		return (err == nil) == want
-	})
+// serverAnswers reports whether a server answers on the home's socket now.
+func (e *tmEnv) serverAnswers() bool {
+	nc, err := proto.Dial(proto.ServerAddr(e.paths))
+	if err == nil {
+		_ = nc.Close()
+	}
+
+	return err == nil
 }
 
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
@@ -88,7 +89,7 @@ func TestWorkerRestartsServer(t *testing.T) {
 	e.E(syscall.Kill(old, syscall.SIGKILL))
 	e.True(pidGone(old))
 
-	e.True(e.serverUp(true))
+	e.True(e.serverUp())
 	e.Neq(e.serverPID(), old)
 	e.True(alive(worker))
 
@@ -115,7 +116,7 @@ func TestServerStopLeavesSessionsRunning(t *testing.T) {
 	tm.waitExit()
 
 	time.Sleep(3 * time.Second) // longer than a worker's restart delay
-	e.False(e.serverUp(true))
+	e.False(e.serverAnswers())
 	e.True(alive(worker))
 }
 

@@ -379,6 +379,13 @@ func (c *Client) UnshareNamespace(id string) error {
 	return c.call(proto.OpNamespacesUnshare, proto.Args{ID: id}, nil)
 }
 
+// Connect adds the remote namespace shared at addr.
+func (c *Client) Connect(addr string) (proto.Namespace, error) {
+	var out proto.Namespace
+
+	return out, c.call(proto.OpNamespacesConnect, proto.Args{Addr: addr}, &out)
+}
+
 // Sessions lists the sessions in namespace ns.
 func (c *Client) Sessions(ns string) ([]proto.Session, error) {
 	var out []proto.Session

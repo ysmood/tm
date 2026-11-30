@@ -115,7 +115,7 @@ tm then prints `[tm killed session <name>]` above the menu, so the change stays 
 
 ### Clear a session's history
 
-The command is `/clear-history`. You just type words like `clear`, `ch`, `/c`, etc. and hit enter.
+The command is `/clear-history`. You just type words like `clear`, `ch`, `/cl`, etc. and hit enter.
 
 Pick the session whose history to wipe — including the one you are currently inside, marked
 `current`. The session's log file is truncated and the copy of its screen tm keeps is blanked, so
@@ -255,13 +255,29 @@ A namespace keeps its address across restarts of tm's server. Connections start 
 public relays, which see when you connect but not what you send, and go direct when the network
 allows. Set `TM_DERP_MAP_URL` to use a relay list of your own instead.
 
+### Connect to a namespace
+
+The command is `/connect`. You just type words like `connect`, `/co`, etc. and hit enter.
+
+Paste the address another machine's `/share-namespace` showed (line breaks a copy picked up are
+ignored) and hit enter. The namespace is added and the menu switches to it. It is listed in
+`/use-namespace` with the machine it lives on, e.g. `devbox ⇄ devbox`, and stays there: its address
+is kept, in a file only you can read, until you drop it.
+
+Your tm server keeps one connection to each such namespace for every `tm` you open, so the menu
+shows its sessions at once and updates as they change. While the other machine can't be reached the
+namespace shows `offline` and tm keeps trying; if its address was rotated or it stopped being
+shared, it stays offline until you `/connect` again with the new address. The `*` namespace lists
+only this machine's sessions.
+
 ### Drop namespace
 
 The command is `/drop-namespace`. You just type words like `drop`, `dn`, `/dn`, etc. and hit enter.
 
 Pick the namespace to remove. Its sessions are not touched — they keep running and move to the
 default namespace, so nothing is lost by dropping the group they were grouped under. The
-default namespace itself can't be dropped, so it is not offered.
+default namespace itself can't be dropped, so it is not offered. Dropping a shared namespace stops
+sharing it first; dropping one connected from another machine only forgets it here.
 
 ### Show status
 

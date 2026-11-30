@@ -102,3 +102,10 @@ func ReconnectingNotice() []byte { return notice("[tm reconnecting…]", "", "")
 // ServerStoppedNotice is shown when tm leaves because its server was stopped on
 // purpose (`tm server --stop`).
 func ServerStoppedNotice() []byte { return notice("[tm server stopped]", "", "") }
+
+// NamespaceGoneNotice is shown when the namespace of the session the relay is on
+// went away under it: a remote namespace whose address was rotated or
+// unshared, or whose server stopped.
+func NamespaceGoneNotice(reason string) []byte {
+	return notice("[tm left the namespace: ", reason, "]")
+}

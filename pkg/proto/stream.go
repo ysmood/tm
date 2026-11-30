@@ -41,6 +41,10 @@ const (
 	ByeRotated = "rotated"
 	// ByeUnshared: the namespace stopped being shared.
 	ByeUnshared = "unshared"
+	// ByeRemoteStopped: the server of the remote namespace a stream was relayed
+	// to stopped. A local server passes it on in place of that server's own
+	// ByeStopping, which would otherwise read as its own.
+	ByeRemoteStopped = "remote server stopped"
 )
 
 // Hello opens a stream: the protocol the opener speaks and the kind of stream.

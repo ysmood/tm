@@ -63,6 +63,10 @@ func (fakeAPI) ShareNamespace(string) (string, error)  { return "the-address", n
 func (fakeAPI) RotateNamespace(string) (string, error) { return "a-new-address", nil }
 func (fakeAPI) UnshareNamespace(string) error          { return nil }
 
+func (fakeAPI) Connect(string) (proto.Namespace, error) {
+	return proto.Namespace{ID: "far", Name: "far", Remote: &proto.Remote{Host: "devbox"}}, nil
+}
+
 func (fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
 	return proto.Session{ID: "id", Namespace: req.NS}, nil
 }
@@ -1050,6 +1054,23 @@ func TestModelShareNamespace(t *testing.T) {
 	all := send(typeStr(New(newAPI(st)).WithNamespace(proto.AllNamespaces), "/share"), keyEnterMsg)
 	g.Eq(all.pickFor, pickMenu)
 	g.Has(all.status, "pick a namespace")
+}
+
+// /connect takes a pasted address and switches to the namespace it adds.
+func TestModelConnect(t *testing.T) {
+	g := got.T(t)
+
+	m := send(typeStr(New(newAPI(newStore(g, t))), "/connect"), keyEnterMsg)
+	g.Eq(m.mode, modeInput)
+
+	m = send(m, keyEnterMsg) // nothing pasted: the prompt stays
+	g.Eq(m.mode, modeInput)
+
+	m = send(typeStr(m, "addr"), keyEnterMsg)
+	g.Eq(m.mode, modePick)
+	g.Eq(m.ns, "far")
+	g.Has(m.status, "connected to")
+	g.Has(m.status, "devbox")
 }
 
 // WithNamespace (backing the TM_NAMESPACE env var) opens the menu filtered to the

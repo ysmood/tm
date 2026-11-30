@@ -45,6 +45,9 @@ type NamespaceAPI interface {
 	RotateNamespace(id string) (string, error)
 	// UnshareNamespace stops sharing a namespace, cutting everyone off.
 	UnshareNamespace(id string) error
+	// Connect adds the remote namespace shared at addr — another machine's,
+	// shown there by /share-namespace — and returns it.
+	Connect(addr string) (proto.Namespace, error)
 }
 
 // SessionAPI manages sessions.

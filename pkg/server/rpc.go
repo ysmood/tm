@@ -82,6 +82,8 @@ func (s *Server) handle(c *proto.Conn, req proto.Request, scope string) (any, er
 		if err := s.narrow(req.Op, &a, scope); err != nil {
 			return nil, err
 		}
+	} else if res, ok, err := s.forward(req.Op, a); ok {
+		return res, err
 	}
 
 	switch req.Op {
@@ -128,7 +130,12 @@ func (s *Server) namespaces(scope string) ([]proto.Namespace, error) {
 			continue
 		}
 
-		ns.State = s.shareState(ns.ID)
+		if ns.IsRemote() {
+			ns.State = s.remoteState(ns.ID)
+		} else {
+			ns.State = s.shareState(ns.ID)
+		}
+
 		out = append(out, ns)
 	}
 
@@ -252,6 +259,8 @@ func (s *Server) handleNamespaces(op string, a proto.Args) (res any, ok bool, er
 		res, err = s.Rotate(a.ID)
 	case proto.OpNamespacesUnshare:
 		err = s.Unshare(a.ID)
+	case proto.OpNamespacesConnect:
+		res, err = s.Connect(a.Addr)
 	default:
 		return nil, false, nil
 	}
@@ -262,6 +271,8 @@ func (s *Server) handleNamespaces(op string, a proto.Args) (res any, ok bool, er
 // drop drops namespace id, first stopping sharing it. The caller holds
 // s.recordMu.
 func (s *Server) drop(id string) error {
+	s.forgetRemote(id)
+
 	if ns, err := s.core.st.GetNamespace(id); err == nil && ns.Shared && !ns.Default {
 		if err := s.unshare(id); err != nil {
 			return err

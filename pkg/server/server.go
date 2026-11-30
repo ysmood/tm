@@ -40,6 +40,8 @@ type Server struct {
 	// share.go), and topt how tailcat is set up.
 	shares map[string]*share
 	topt   transport.Options
+	// remotes is each remote namespace being followed, by id (see remote.go).
+	remotes map[string]*remote
 	stopping     bool
 	stopped      chan struct{}
 
@@ -108,6 +110,7 @@ func New(core *Core) *Server {
 		workers:      map[string]*proto.Conn{},
 		incompatible: map[string]bool{},
 		shares:       map[string]*share{},
+		remotes:      map[string]*remote{},
 		stopped:      make(chan struct{}),
 	}
 }
@@ -170,6 +173,7 @@ func (s *Server) Stop() {
 
 	sayBye(conns, proto.ByeStopping)
 	s.closeShares()
+	s.closeRemotes()
 	close(s.stopped)
 }
 
@@ -416,6 +420,12 @@ func (s *Server) serveAttach(c *proto.Conn, scope string) {
 		return
 	}
 
+	if r := s.remoteFor(scope, att.NS); r != nil {
+		s.attachRemote(c, r, att)
+
+		return
+	}
+
 	if s.isIncompatible(att.ID) {
 		_ = c.WriteString(proto.MsgError, "session "+att.ID+" was started by an older tm: it can only be killed")
 
@@ -440,7 +450,14 @@ func (s *Server) serveAttach(c *proto.Conn, scope string) {
 		_ = wc.Close()
 	}()
 
-	if !copyFrames(c, wc) && !s.isStopping() {
+	var exited bool
+	if scope != "" {
+		exited = copyScoped(c, wc, scope)
+	} else {
+		exited = copyFrames(c, wc)
+	}
+
+	if !exited && !s.isStopping() {
 		_ = c.Write(proto.MsgExit, nil)
 	}
 }
@@ -485,6 +502,12 @@ func (s *Server) serveHistory(c *proto.Conn, scope string) {
 		return
 	}
 
+	if r := s.remoteFor(scope, ref.NS); r != nil {
+		s.historyRemote(c, r, ref)
+
+		return
+	}
+
 	hist, err := s.core.History(ref.NS, ref.ID)
 	if err != nil {
 		_ = c.WriteString(proto.MsgError, err.Error())
@@ -510,6 +533,16 @@ func (s *Server) serveHistory(c *proto.Conn, scope string) {
 			return
 		}
 	}
+}
+
+// remoteFor is the remote namespace ns, when a local caller's stream is about
+// one. A scoped caller only ever reaches this machine's own namespace.
+func (s *Server) remoteFor(scope, ns string) *remote {
+	if scope != "" {
+		return nil
+	}
+
+	return s.remote(ns)
 }
 
 func (s *Server) isStopping() bool {

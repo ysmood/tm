@@ -1,0 +1,526 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/transport"
+)
+
+const (
+	// remoteDialTimeout bounds one attempt to open a stream through a tunnel.
+	remoteDialTimeout = 10 * time.Second
+	// remoteTimeout bounds a request forwarded to a remote namespace, so an
+	// unreachable one fails the request instead of hanging the menu.
+	remoteTimeout = 10 * time.Second
+	// remoteCheck is how often a connected remote namespace is checked on.
+	remoteCheck = 15 * time.Second
+	// remoteIdle is how long a remote namespace's tunnel stays up with nothing
+	// using it: no open menu, no attached terminal.
+	remoteIdle = 5 * time.Minute
+	// maxBackoff caps the wait between attempts to reach a remote namespace.
+	maxBackoff = 30 * time.Second
+)
+
+// remote is a namespace that lives on another machine's server, reached through
+// one tailcat tunnel kept up for every local client: the local server relays
+// their requests and streams, so a menu opens instantly and there is one list to
+// read. The remote server sees this server as a caller scoped to the namespace.
+type remote struct {
+	id string
+
+	mu  sync.Mutex
+	ns  proto.Namespace
+	tun *transport.Tunnel
+	// state is what Namespace.State says (connecting, offline…), sessions the
+	// last session list fetched, and c the rpc client while connected.
+	state    string
+	sessions []proto.Session
+	c        *client.Client
+	// running is set while the watch loop runs; attaches counts the streams
+	// relayed through the tunnel; lastUse is when it was last needed.
+	running  bool
+	attaches int
+	lastUse  time.Time
+	// gone is set once the address stopped working for good — rotated or
+	// unshared — so nothing retries it until /connect gives a new one.
+	gone bool
+
+	closed chan struct{}
+}
+
+// remote returns the remote namespace id, starting its tunnel when it isn't up,
+// or nil when id is no remote namespace.
+func (s *Server) remote(id string) *remote {
+	if id == "" || id == proto.AllNamespaces {
+		return nil
+	}
+
+	s.mu.Lock()
+	r := s.remotes[id]
+	s.mu.Unlock()
+
+	if r == nil {
+		ns, err := s.core.st.GetNamespace(id)
+		if err != nil || !ns.IsRemote() {
+			return nil
+		}
+
+		s.mu.Lock()
+		if r = s.remotes[id]; r == nil {
+			r = &remote{id: id, ns: ns, closed: make(chan struct{})}
+			s.remotes[id] = r
+		}
+		s.mu.Unlock()
+	}
+
+	s.use(r)
+
+	return r
+}
+
+// use notes that r is needed now, starting its watch loop when it isn't
+// running.
+func (s *Server) use(r *remote) {
+	r.mu.Lock()
+	r.lastUse = time.Now()
+	start := !r.running && !r.gone
+
+	if start {
+		r.running = true
+		if r.state == "" {
+			r.state = proto.StateConnecting
+		}
+	}
+	r.mu.Unlock()
+
+	if start {
+		go s.watchRemote(r)
+	}
+}
+
+// dialWith opens a stream to the remote server. tailcat's client registers
+// with the server only on first use, so after the remote server restarts its
+// dials go unanswered: a failed dial pings to register again, and if that fails
+// too, the tunnel is rebuilt.
+func (r *remote) dialWith(opt transport.Options) (net.Conn, error) {
+	try := func() (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteDialTimeout)
+		defer cancel()
+
+		return r.tunnel(opt).Dial(ctx)
+	}
+
+	nc, err := try()
+	if err == nil {
+		return nc, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), remoteDialTimeout)
+	_, perr := r.tunnel(opt).Ping(ctx)
+
+	cancel()
+
+	if perr == nil {
+		if nc, err = try(); err == nil {
+			return nc, nil
+		}
+	}
+
+	r.mu.Lock()
+	if r.tun != nil {
+		_ = r.tun.Close()
+		r.tun = nil
+	}
+	r.mu.Unlock()
+
+	return try()
+}
+
+// tunnel returns the remote's tunnel, making one when there is none.
+func (r *remote) tunnel(opt transport.Options) *transport.Tunnel {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.tun == nil {
+		r.tun = transport.NewTunnel(r.ns.Remote.Addr, opt)
+	}
+
+	return r.tun
+}
+
+// watchRemote keeps remote namespace r connected while it is needed: it opens
+// an rpc stream through the tunnel, keeps the session list cached from the
+// remote server's events, and marks the namespace offline — retrying with
+// backoff — when it can't be reached.
+func (s *Server) watchRemote(r *remote) {
+	defer func() {
+		r.mu.Lock()
+		r.running = false
+		r.mu.Unlock()
+	}()
+
+	backoff := time.Second
+
+	for !s.isStopping() {
+		c, err := client.Connect(func() (net.Conn, error) { return r.dialWith(s.topt) })
+		if err != nil {
+			s.setRemoteState(r, proto.StateOffline)
+
+			if !s.wait(r, backoff) {
+				return
+			}
+
+			backoff = min(2*backoff, maxBackoff)
+
+			continue
+		}
+
+		backoff = time.Second
+
+		r.mu.Lock()
+		r.c = c
+		r.mu.Unlock()
+
+		stop := s.followRemote(r, c)
+
+		r.mu.Lock()
+		r.c = nil
+		r.mu.Unlock()
+
+		_ = c.Close()
+
+		if stop {
+			return
+		}
+	}
+}
+
+// followRemote follows a connected remote namespace until the connection is
+// lost (false: reconnect) or there is no reason to go on (true): the address
+// stopped working, the namespace was dropped, the server is stopping, or
+// nothing has needed it for a while.
+func (s *Server) followRemote(r *remote, c *client.Client) (stop bool) {
+	events := c.Events()
+
+	if s.refreshRemote(r, c) != nil {
+		return false
+	}
+
+	tick := time.NewTicker(remoteCheck)
+	defer tick.Stop()
+
+	for {
+		select {
+		case ev := <-events:
+			if ev.Kind == proto.EventBye {
+				return s.remoteBye(r, ev.Reason)
+			}
+
+			if s.refreshRemote(r, c) != nil {
+				return false
+			}
+		case <-tick.C:
+			if s.idle(r) {
+				s.setRemoteState(r, "")
+
+				r.mu.Lock()
+				if r.tun != nil {
+					_ = r.tun.Close()
+					r.tun = nil
+				}
+				r.mu.Unlock()
+
+				return true
+			}
+
+			if s.refreshRemote(r, c) != nil {
+				return false
+			}
+		case <-r.closed:
+			return true
+		case <-s.stopped:
+			return true
+		}
+	}
+}
+
+// remoteBye handles the remote server closing the stream on purpose. A rotated
+// or unshared address will never work again; a stopped server may come back.
+func (s *Server) remoteBye(r *remote, reason string) (stop bool) {
+	if reason == proto.ByeStopping {
+		s.setRemoteState(r, proto.StateOffline+": its server stopped")
+
+		return false
+	}
+
+	r.mu.Lock()
+	r.gone = true
+	r.mu.Unlock()
+
+	s.setRemoteState(r, proto.StateOffline+": "+reason)
+
+	return true
+}
+
+// idle reports whether nothing has needed r for remoteIdle: no menu open, no
+// terminal attached through it, no request.
+func (s *Server) idle(r *remote) bool {
+	s.mu.Lock()
+	subs := len(s.subs)
+	s.mu.Unlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return subs == 0 && r.attaches == 0 && time.Since(r.lastUse) > remoteIdle
+}
+
+// wait sleeps for d, reporting false if r was dropped or the server is
+// stopping meanwhile.
+func (s *Server) wait(r *remote, d time.Duration) bool {
+	select {
+	case <-time.After(d):
+		return true
+	case <-r.closed:
+		return false
+	case <-s.stopped:
+		return false
+	}
+}
+
+// refreshRemote refetches the remote namespace's sessions — and its name and
+// host, which can change there — and tells local subscribers.
+func (s *Server) refreshRemote(r *remote, c *client.Client) error {
+	sessions, err := timed(func() ([]proto.Session, error) { return c.Sessions(r.id) })
+	if err != nil {
+		s.setRemoteState(r, proto.StateOffline)
+
+		return err
+	}
+
+	list, err := timed(c.Namespaces)
+	if err == nil && len(list) == 1 && list[0].ID == r.id {
+		s.syncRemote(r, list[0].Name, c.Host())
+	}
+
+	r.mu.Lock()
+	r.sessions = sessions
+	r.mu.Unlock()
+
+	s.setRemoteState(r, "")
+	s.broadcast(proto.Event{Kind: proto.EventSessions, NS: r.id})
+
+	return nil
+}
+
+// syncRemote records a remote namespace's name and host, as its server now
+// reports them.
+func (s *Server) syncRemote(r *remote, name, host string) {
+	r.mu.Lock()
+	changed := r.ns.Name != name || (host != "" && r.ns.Remote.Host != host)
+
+	if changed {
+		r.ns.Name = name
+
+		if host != "" {
+			r.ns.Remote.Host = host
+		}
+	}
+
+	ns := r.ns
+	r.mu.Unlock()
+
+	if !changed {
+		return
+	}
+
+	if err := s.core.st.SaveNamespace(ns); err != nil {
+		log.Printf("save remote namespace %s: %v", ns.ID, err)
+	}
+
+	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
+}
+
+// setRemoteState records r's state, telling subscribers when it changed.
+func (s *Server) setRemoteState(r *remote, state string) {
+	r.mu.Lock()
+	changed := r.state != state
+	r.state = state
+	r.mu.Unlock()
+
+	if changed {
+		s.broadcast(proto.Event{Kind: proto.EventNamespaces})
+	}
+}
+
+// remoteState is what Namespace.State says of remote namespace id.
+func (s *Server) remoteState(id string) string {
+	s.mu.Lock()
+	r := s.remotes[id]
+	s.mu.Unlock()
+
+	if r == nil {
+		return ""
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.state
+}
+
+// timed runs a request forwarded to a remote namespace, giving up after
+// remoteTimeout.
+func timed[T any](fn func() (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		v, err := fn()
+		done <- result{v, err}
+	}()
+
+	select {
+	case res := <-done:
+		return res.v, res.err
+	case <-time.After(remoteTimeout):
+		var zero T
+
+		return zero, errors.New("the namespace's server did not answer")
+	}
+}
+
+// client returns r's rpc client, or an error naming why there is none.
+func (r *remote) client() (*client.Client, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.c == nil {
+		if r.state == "" || r.state == proto.StateConnecting {
+			return nil, errors.New("namespace " + r.ns.Name + " is connecting")
+		}
+
+		return nil, errors.New("namespace " + r.ns.Name + " is " + r.state)
+	}
+
+	return r.c, nil
+}
+
+// close stops r's watch loop and tunnel, for a namespace being dropped.
+func (r *remote) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	select {
+	case <-r.closed:
+	default:
+		close(r.closed)
+	}
+
+	if r.tun != nil {
+		_ = r.tun.Close()
+		r.tun = nil
+	}
+}
+
+// Connect adds the namespace shared at addr, as a remote namespace: it reaches
+// the namespace's server, learns the namespace's id, name and host, and
+// remembers the address (0600, like every file holding one).
+func (s *Server) Connect(addr string) (proto.Namespace, error) {
+	addr, err := transport.CleanAddr(addr)
+	if err != nil {
+		return proto.Namespace{}, err
+	}
+
+	probe := &remote{ns: proto.Namespace{Remote: &proto.Remote{Addr: addr}}, closed: make(chan struct{})}
+
+	c, err := client.Connect(func() (net.Conn, error) { return probe.dialWith(s.topt) })
+	if err != nil {
+		probe.close()
+
+		return proto.Namespace{}, errors.New("can't reach the namespace: " + err.Error())
+	}
+
+	list, err := timed(c.Namespaces)
+	host := c.Host()
+
+	_ = c.Close()
+
+	probe.close()
+
+	if err != nil {
+		return proto.Namespace{}, err
+	}
+
+	if len(list) != 1 {
+		return proto.Namespace{}, errors.New("the address names no single namespace")
+	}
+
+	return s.addRemote(list[0], addr, host)
+}
+
+// addRemote records the remote namespace ns, reached at addr on host.
+func (s *Server) addRemote(ns proto.Namespace, addr, host string) (proto.Namespace, error) {
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
+	if old, err := s.core.st.GetNamespace(ns.ID); err == nil && !old.IsRemote() {
+		return proto.Namespace{}, errors.New("this is a local namespace")
+	}
+
+	rec := store.Namespace{
+		ID: ns.ID, Name: ns.Name, CreatedAt: time.Now(),
+		Remote: &proto.Remote{Addr: addr, Host: host},
+	}
+
+	if err := s.core.st.SaveNamespace(rec); err != nil {
+		return proto.Namespace{}, err
+	}
+
+	// A namespace connected again — say, with a rotated address — starts over.
+	s.forgetRemote(ns.ID)
+	s.remote(ns.ID)
+	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
+
+	return rec, nil
+}
+
+// forgetRemote stops following remote namespace id.
+func (s *Server) forgetRemote(id string) {
+	s.mu.Lock()
+	r := s.remotes[id]
+	delete(s.remotes, id)
+	s.mu.Unlock()
+
+	if r != nil {
+		r.close()
+	}
+}
+
+// closeRemotes stops following every remote namespace, for a server that is
+// stopping.
+func (s *Server) closeRemotes() {
+	s.mu.Lock()
+
+	remotes := make([]*remote, 0, len(s.remotes))
+	for _, r := range s.remotes {
+		remotes = append(remotes, r)
+	}
+	s.mu.Unlock()
+
+	for _, r := range remotes {
+		r.close()
+	}
+}

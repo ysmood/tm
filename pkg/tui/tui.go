@@ -103,6 +103,7 @@ const (
 	cmdDropNamespace
 	cmdRenameNamespace
 	cmdShareNamespace
+	cmdConnect
 	cmdStatus
 	cmdHelp
 )
@@ -133,6 +134,7 @@ var palette = []paletteCmd{
 	{cmdDropNamespace, "/drop-namespace", "", ""},
 	{cmdRenameNamespace, "/rename-namespace", "", ""},
 	{cmdShareNamespace, "/share-namespace", "", ""},
+	{cmdConnect, "/connect", "", ""},
 	{cmdStatus, "/status", "", ""},
 	{cmdHelp, "/help", "", ""},
 }
@@ -187,11 +189,11 @@ const incompatibleHint = "incompatible (old tm)"
 type mode int
 
 const (
-	modePick   mode = iota // a type-to-filter menu (main, namespace)
-	modeInput              // a free-text prompt
-	modeHelp               // the detailed help screen (/help command)
-	modeStatus             // the session overview (/status command)
-	modeAddress            // a shared namespace's address (/share-namespace)
+	modePick    mode = iota // a type-to-filter menu (main, namespace)
+	modeInput               // a free-text prompt
+	modeHelp                // the detailed help screen (/help command)
+	modeStatus              // the session overview (/status command)
+	modeAddress             // a shared namespace's address (/share-namespace)
 )
 
 // pickPurpose says what the active picker selects, so Enter dispatches correctly.
@@ -215,6 +217,7 @@ const (
 	inputNewSession inputPurpose = iota
 	inputRenameSession
 	inputRenameNamespace
+	inputConnect
 )
 
 // Model is the Bubble Tea menu model.
@@ -983,7 +986,7 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 		m.quit = true
 
 		return m, tea.Quit
-	case cmdUseNamespace, cmdDropNamespace, cmdRenameNamespace, cmdShareNamespace:
+	case cmdUseNamespace, cmdDropNamespace, cmdRenameNamespace, cmdShareNamespace, cmdConnect:
 		m.selectNamespaceCmd(p.cmdID)
 	case cmdStatus:
 		m.showStatus()
@@ -1005,6 +1008,8 @@ func (m *Model) selectNamespaceCmd(id cmdID) {
 		m.showNamespaces(pickRenameNamespace)
 	case cmdShareNamespace:
 		m.showShare()
+	case cmdConnect:
+		m.enterInput(inputConnect, "Paste the address:", "")
 	}
 }
 
@@ -1226,6 +1231,35 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 		return m, m.printNotice(attach.RenamedSessionNotice(old, val))
 	case inputRenameNamespace:
 		return m.renameNamespace(val)
+	case inputConnect:
+		return m.connect(val)
+	}
+
+	return m, nil
+}
+
+// connect adds the remote namespace whose address was pasted and switches to
+// it. A refused address keeps the prompt open with the reason in the header.
+func (m Model) connect(addr string) (tea.Model, tea.Cmd) {
+	if addr == "" {
+		m.status = "paste the address /share-namespace shows on the other machine"
+
+		return m, nil
+	}
+
+	ns, err := m.api.Connect(addr)
+	if err != nil {
+		m.status = err.Error()
+
+		return m, nil
+	}
+
+	m.ns = ns.ID
+	m.showMenu()
+
+	m.status = "connected to " + m.nsLabel(ns.ID)
+	if ns.Remote != nil {
+		m.status += " on " + ns.Remote.Host
 	}
 
 	return m, nil
@@ -1293,6 +1327,12 @@ func (m Model) headerTitle() string {
 	th := styles()
 
 	title := th.dim.Render("namespace: ") + th.item.Render(m.nsLabel(m.ns))
+	if ns, ok := m.nsByID(m.ns); ok {
+		if hint := nsHint(ns); hint != "" {
+			title += th.dim.Render(" (" + hint + ")")
+		}
+	}
+
 	if m.curSession != "" {
 		title = th.dim.Render("session: ") + th.item.Render(m.curSession) + th.dim.Render(" · ") + title
 	}
@@ -1417,6 +1457,7 @@ func (m Model) viewHelp() string {
 		{"/drop-namespace", "delete a namespace; its sessions move to the default one"},
 		{"/rename-namespace", "rename a namespace"},
 		{"/share-namespace", "share this namespace with another machine, rotate its address, or stop"},
+		{"/connect", "add a namespace another machine shared, from its address"},
 		{"/status", "show how many sessions run and how much disk they use"},
 		{"/help", "show this help"},
 	})

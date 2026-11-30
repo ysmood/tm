@@ -32,7 +32,7 @@ func (e *tmEnv) withRelay(t *testing.T) transport.Options {
 
 	go func() { _ = srv.Wait() }()
 
-	e.True(e.serverUp(true))
+	e.True(e.serverUp())
 
 	return opt
 }
