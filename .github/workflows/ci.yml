@@ -23,7 +23,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./...
-      # The end-to-end tests spawn detached daemons and watch what they draw, so a
+      # The end-to-end tests spawn detached workers and watch what they draw, so a
       # hang is a plausible failure mode; the timeout keeps it from burning an hour.
       - run: go test -race -timeout 10m ./...
 

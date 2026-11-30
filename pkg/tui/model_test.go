@@ -62,7 +62,7 @@ func (fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
 	return proto.Session{ID: "id", Namespace: req.NS}, nil
 }
 
-// Sessions skips the core's reaping: the test sessions have no daemon to find.
+// Sessions skips the core's reaping: the test sessions have no worker to find.
 func (f fakeAPI) Sessions(ns string) ([]proto.Session, error) { return f.Store().ListByNamespace(ns) }
 
 func (f fakeAPI) KillSession(_, id string) error {

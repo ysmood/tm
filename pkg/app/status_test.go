@@ -9,7 +9,7 @@ import (
 )
 
 // TestStatusShowsSessions opens /status in the real binary over a live session:
-// the overview counts it as running, and its row carries the pid its daemon
+// the overview counts it as running, and its row carries the pid its worker
 // recorded. Any key then returns to the menu.
 func TestStatusShowsSessions(t *testing.T) {
 	e := setupTM(t)

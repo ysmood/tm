@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 import (
 	"bytes"
@@ -12,7 +12,7 @@ import (
 // behaves, and an attach needs both to hand the terminal back to a
 // still-running program: restore re-enters the alt screen and re-applies the
 // modes (see screen.paint), and a full-screen app is then nudged to repaint
-// (see Daemon.nudgeRepaint). Without it, a re-attach into a running
+// (see Worker.nudgeRepaint). Without it, a re-attach into a running
 // lazygit/vim/htop lands with default modes, and the app's mouse and key input
 // arrive in the wrong encoding.
 //

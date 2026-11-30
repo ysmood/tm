@@ -32,7 +32,7 @@ func TestSessionExitReturnsToMenu(t *testing.T) {
 	tm.mustFrom(mark, exitedSess)
 	tm.mustFrom(mark, menuRow)
 
-	// The exited session is really gone — its daemon removed the session's files,
+	// The exited session is really gone — its worker removed the session's files,
 	// so this was an exit, not a detach.
 	e.True(e.recordGone("aaa"))
 
@@ -102,7 +102,7 @@ func TestExitCommandLeavesTM(t *testing.T) {
 }
 
 // TestKillCurrentSessionFromMenu drives /kill-session aimed at the session the
-// menu was opened over (Ctrl-\): it ends it — shell and daemon — and drops back to
+// menu was opened over (Ctrl-\): it ends it — shell and worker — and drops back to
 // the top-level menu with a kill notice, instead of resuming a dead session or
 // leaving the terminal in a broken state.
 func TestKillCurrentSessionFromMenu(t *testing.T) {
@@ -119,7 +119,7 @@ func TestKillCurrentSessionFromMenu(t *testing.T) {
 	tm.mustFrom(mark, killedMsg)
 	tm.mustFrom(mark, menuRow)
 
-	// Session record and daemon are gone.
+	// Session record and worker are gone.
 	e.True(e.recordGone("aaa"))
 	e.True(pidGone(pid))
 

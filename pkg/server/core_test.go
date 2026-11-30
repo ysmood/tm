@@ -2,12 +2,12 @@
 
 package server
 
-// The core's two daemon requests — /kill-session and /clear-history — in each of
-// the four states a session can be in when one arrives: a live daemon that
+// The core's two worker requests — /kill-session and /clear-history — in each of
+// the four states a session can be in when one arrives: a live worker that
 // answers, a session whose process is gone, a session that is alive but whose
-// socket has vanished, and a daemon that accepts the request and then goes silent.
+// socket has vanished, and a worker that accepts the request and then goes silent.
 // Together they are the contract of Core.request (see core.go): only a process
-// that is really gone counts as dead, and a daemon that never answers must not
+// that is really gone counts as dead, and a worker that never answers must not
 // hang the menu.
 
 import (
@@ -19,13 +19,13 @@ import (
 
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
-	"github.com/ysmood/tm/pkg/daemon"
+	"github.com/ysmood/tm/pkg/worker"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
 
 // deadPID is above the typical process-id maximum, so nothing has it (see
-// TestProcessAlive) — it stands for a session whose daemon is gone.
+// TestProcessAlive) — it stands for a session whose worker is gone.
 const deadPID = 1 << 30
 
 // secretMark is content a test plants in a session's log so a clear can be shown
@@ -88,26 +88,26 @@ func (c *ctl) save(id string, pid int) {
 	}))
 }
 
-// startDaemon runs a real daemon for the already-recorded session id and returns
-// it. The shell is left to the daemon's default; these tests never type into it.
-func (c *ctl) startDaemon(id string) *daemon.Daemon {
+// startWorker runs a real worker for the already-recorded session id and returns
+// it. The shell is left to the worker's default; these tests never type into it.
+func (c *ctl) startWorker(id string) *worker.Worker {
 	c.Helper()
 
 	sess, err := c.st.GetSession(id)
 	c.E(err)
 
-	d, err := daemon.Start(c.paths, sess)
+	d, err := worker.Start(c.paths, sess)
 	c.E(err)
 	c.Cleanup(func() { _ = d.Close() })
 
 	return d
 }
 
-// wedgeDaemon stands in for a daemon that accepts a request and then never acts on
+// wedgeWorker stands in for a worker that accepts a request and then never acts on
 // it or closes: it listens on the session's socket and swallows whatever arrives.
 // KillTimeout is shortened for the test, since the point is that the request gives
 // up at all, not how long it waits.
-func (c *ctl) wedgeDaemon(id string) {
+func (c *ctl) wedgeWorker(id string) {
 	c.Helper()
 
 	ln, err := proto.Listen(proto.SockAddr(c.paths, id))
@@ -130,7 +130,7 @@ func (c *ctl) wedgeDaemon(id string) {
 }
 
 // plantSecret writes content into a session's log that a clear must remove. Written
-// directly, so it is there before any daemon opens the file (which it does with
+// directly, so it is there before any worker opens the file (which it does with
 // O_APPEND, keeping it until the clear).
 func (c *ctl) plantSecret(id string) {
 	c.Helper()
@@ -157,23 +157,23 @@ func (c *ctl) reap() int {
 	return n
 }
 
-// KillSession on a live session asks its daemon to shut down: the shell terminates
-// and the daemon removes the session's files itself; KillSession returns only once
+// KillSession on a live session asks its worker to shut down: the shell terminates
+// and the worker removes the session's files itself; KillSession returns only once
 // that teardown is done.
 func TestControllerKillSessionLive(t *testing.T) {
 	c := setupCtl(t)
 	c.save("k1", os.Getpid()) // recorded live, so the unreachable fallback can't fire
-	d := c.startDaemon("k1")
+	d := c.startWorker("k1")
 
 	c.E(c.KillSession("", "k1"))
 
-	c.E(d.Wait()) // the daemon tore down in response to the kill
+	c.E(d.Wait()) // the worker tore down in response to the kill
 
 	_, err := c.st.GetSession("k1")
 	c.Err(err)
 }
 
-// KillSession on a session whose daemon is unreachable (no socket to dial) and
+// KillSession on a session whose worker is unreachable (no socket to dial) and
 // whose process is gone removes it from the store directly, so /kill-session also
 // clears dead entries instead of erroring on them.
 func TestControllerKillSessionDead(t *testing.T) {
@@ -187,8 +187,8 @@ func TestControllerKillSessionDead(t *testing.T) {
 }
 
 // A session that is alive but unreachable — its socket vanished (e.g. to a /tmp
-// cleaner) while the daemon runs on — is NOT treated as dead: the kill errors and
-// keeps the record, so a running daemon and shell are never orphaned by a store
+// cleaner) while the worker runs on — is NOT treated as dead: the kill errors and
+// keeps the record, so a running worker and shell are never orphaned by a store
 // deletion. (Reap keeps such sessions for the same reason.)
 func TestControllerKillSessionUnreachableAlive(t *testing.T) {
 	c := setupCtl(t)
@@ -202,13 +202,13 @@ func TestControllerKillSessionUnreachableAlive(t *testing.T) {
 	c.E(gerr) // the record survives
 }
 
-// A daemon that accepts the kill request but never tears down must not hang the
+// A worker that accepts the kill request but never tears down must not hang the
 // menu: KillSession gives up after KillTimeout and reports it, leaving the record
-// in place (the daemon may still be mid-shutdown).
+// in place (the worker may still be mid-shutdown).
 func TestControllerKillSessionWedged(t *testing.T) {
 	c := newCtl(t)
 	c.save("wedge", os.Getpid())
-	c.wedgeDaemon("wedge")
+	c.wedgeWorker("wedge")
 
 	err := c.KillSession("", "wedge")
 	c.Err(err)
@@ -218,14 +218,14 @@ func TestControllerKillSessionWedged(t *testing.T) {
 	c.E(gerr) // the record survives: the session was not silently dropped
 }
 
-// ClearHistory on a live session asks its daemon to wipe the recorded scrollback:
-// the log file is truncated while the session — record, daemon and shell — keeps
+// ClearHistory on a live session asks its worker to wipe the recorded scrollback:
+// the log file is truncated while the session — record, worker and shell — keeps
 // running.
 func TestControllerClearHistoryLive(t *testing.T) {
 	c := setupCtl(t)
 	c.save("c1", os.Getpid())
 	c.plantSecret("c1")
-	c.startDaemon("c1")
+	c.startWorker("c1")
 
 	c.E(c.ClearHistory("", "c1"))
 
@@ -238,7 +238,7 @@ func TestControllerClearHistoryLive(t *testing.T) {
 	c.E(err)
 }
 
-// ClearHistory on a session whose daemon is unreachable and whose process is gone
+// ClearHistory on a session whose worker is unreachable and whose process is gone
 // truncates the leftover log file directly — the only place a dead session's
 // history lives — and keeps the record for Reap.
 func TestControllerClearHistoryDead(t *testing.T) {
@@ -254,8 +254,8 @@ func TestControllerClearHistoryDead(t *testing.T) {
 	c.E(err) // the record survives: clearing is not a kill
 }
 
-// A session that is alive but unreachable — its socket vanished while the daemon
-// runs on — is NOT half-cleared: the daemon keeps appending to the log behind our
+// A session that is alive but unreachable — its socket vanished while the worker
+// runs on — is NOT half-cleared: the worker keeps appending to the log behind our
 // back, so truncating the file without it would leave the session in an odd
 // half-wiped state. The clear errors and leaves everything in place.
 func TestControllerClearHistoryUnreachableAlive(t *testing.T) {
@@ -270,19 +270,19 @@ func TestControllerClearHistoryUnreachableAlive(t *testing.T) {
 	c.Has(c.log("c3"), secretMark) // untouched: no silent half-clear
 }
 
-// A daemon that accepts the clear request but never acts must not hang the menu:
+// A worker that accepts the clear request but never acts must not hang the menu:
 // ClearHistory gives up after KillTimeout and reports it.
 func TestControllerClearHistoryWedged(t *testing.T) {
 	c := newCtl(t)
 	c.save("c4", os.Getpid())
-	c.wedgeDaemon("c4")
+	c.wedgeWorker("c4")
 
 	err := c.ClearHistory("", "c4")
 	c.Err(err)
 	c.Has(err.Error(), "timed out")
 }
 
-// staleLock leaves the lock file a dead daemon of this tm would: present, but
+// staleLock leaves the lock file a dead worker of this tm would: present, but
 // held by nothing.
 func (c *ctl) staleLock(id string) {
 	c.Helper()
@@ -313,7 +313,7 @@ func TestControllerReapReusedPID(t *testing.T) {
 	c.plantSecret("ghost")
 
 	c.save("live", os.Getpid())
-	c.startDaemon("live")
+	c.startWorker("live")
 
 	c.Eq(c.reap(), 1)
 
@@ -324,12 +324,12 @@ func TestControllerReapReusedPID(t *testing.T) {
 	c.E(err)
 }
 
-// A live daemon that lost its socket (say, to a /tmp cleaner) still holds its
+// A live worker that lost its socket (say, to a /tmp cleaner) still holds its
 // lock, so it is kept as alive — the lock never turns a running session dead.
 func TestControllerKillSessionLostSocket(t *testing.T) {
 	c := setupCtl(t)
 	c.save("lost", os.Getpid())
-	c.startDaemon("lost")
+	c.startWorker("lost")
 	c.E(os.Remove(c.paths.SockFile("lost")))
 
 	err := c.KillSession("", "lost")

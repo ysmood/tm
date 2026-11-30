@@ -118,7 +118,7 @@ func (m Model) viewStatus(now time.Time) string {
 
 // statusTable lays the session rows out in aligned columns under a dim header:
 // name (and namespace, in the "*" view where names from different namespaces
-// sit side by side), the daemon's pid, how long the session has been up, and
+// sit side by side), the worker's pid, how long the session has been up, and
 // what its directory holds on disk. The session this menu is framed inside is
 // marked "current", as in the session choosers.
 func (m Model) statusTable(now time.Time) string {

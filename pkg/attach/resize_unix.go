@@ -10,7 +10,7 @@ import (
 	"github.com/ysmood/tm/pkg/proto"
 )
 
-// watchResize forwards terminal size changes to the daemon on SIGWINCH and
+// watchResize forwards terminal size changes to the worker on SIGWINCH and
 // returns a function that stops watching.
 func watchResize(c *proto.Conn) func() {
 	ch := make(chan os.Signal, 1)

@@ -14,7 +14,7 @@ import (
 
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
-	"github.com/ysmood/tm/pkg/daemon"
+	"github.com/ysmood/tm/pkg/worker"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
@@ -213,7 +213,7 @@ func TestRelayForwardsCtrlC(t *testing.T) {
 }
 
 // exitServer accepts one connection, consumes the Attach, then tells the relay
-// the session's shell exited (MsgExit) and closes. It mimics a daemon whose shell
+// the session's shell exited (MsgExit) and closes. It mimics a worker whose shell
 // ended: the relay should report OutcomeSessionExited so app.Run drops back to
 // the top-level menu instead of leaving tm.
 func exitServer(g got.G, addr string) {
@@ -237,7 +237,7 @@ func exitServer(g got.G, addr string) {
 }
 
 // TestRelayReturnsToMenuOnSessionExit proves that when the session's shell exits
-// (the daemon sends MsgExit), the relay stops with OutcomeSessionExited so the
+// (the worker sends MsgExit), the relay stops with OutcomeSessionExited so the
 // caller returns to the menu rather than treating it like a closed input pipe.
 func TestRelayReturnsToMenuOnSessionExit(t *testing.T) {
 	g := got.T(t)
@@ -275,7 +275,7 @@ func TestRelayReturnsToMenuOnSessionExit(t *testing.T) {
 }
 
 // switchServer accepts one connection, consumes the Attach, then asks the relay
-// to switch to target. It mimics a daemon whose in-session tm picked another
+// to switch to target. It mimics a worker whose in-session tm picked another
 // session: the relay should reset the terminal before re-attaching, since the
 // session it is leaving may have left it in the alternate screen buffer.
 func switchServer(g got.G, addr, target string) {
@@ -363,11 +363,11 @@ func TestRelayRestoresTerminalOnSwitch(t *testing.T) {
 	g.True(waitFor(detached, 5*time.Second))
 }
 
-// The whole flow against a real daemon: attaching replays the session's last
+// The whole flow against a real worker: attaching replays the session's last
 // window of recorded output — however long the log is, only its tail is drawn —
 // and the session is live straight afterwards. This is the user-visible
 // enter-a-session path end to end.
-func TestRelayReplaysWindowRealDaemon(t *testing.T) {
+func TestRelayReplaysWindowRealWorker(t *testing.T) {
 	g := got.T(t)
 	g.PanicAfter(30 * time.Second)
 
@@ -395,7 +395,7 @@ func TestRelayReplaysWindowRealDaemon(t *testing.T) {
 	seed := []byte(oldMark + "\n" + strings.Repeat("filler\n", 100_000) + tailMark + "\n")
 	g.E(os.WriteFile(p.LogFile(sess.ID), seed, 0o600))
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()

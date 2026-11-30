@@ -311,7 +311,7 @@ func TestPrune(t *testing.T) {
 }
 
 // Everything persistent a session owns lives in one directory named after its
-// id — its metadata, its scrollback log, its daemon's log — so a session is a
+// id — its metadata, its scrollback log, its worker's log — so a session is a
 // single self-contained thing on disk, and deleting it removes the lot.
 func TestSessionDirLayout(t *testing.T) {
 	g := got.T(t)
@@ -326,16 +326,16 @@ func TestSessionDirLayout(t *testing.T) {
 	g.Eq(p.SessionDir("s1"), dir)
 	g.Eq(p.SessionFile("s1"), filepath.Join(dir, "meta.json"))
 	g.Eq(p.LogFile("s1"), filepath.Join(dir, "std.log"))
-	g.Eq(p.DaemonLogFile("s1"), filepath.Join(dir, "daemon.log"))
+	g.Eq(p.WorkerLogFile("s1"), filepath.Join(dir, "worker.log"))
 
 	// Saving the session created the directory and wrote the metadata into it.
 	g.E(os.WriteFile(p.LogFile("s1"), []byte("scrollback\n"), 0o600))
-	g.E(os.WriteFile(p.DaemonLogFile("s1"), []byte("diagnostics\n"), 0o600))
+	g.E(os.WriteFile(p.WorkerLogFile("s1"), []byte("diagnostics\n"), 0o600))
 
 	names := readDirNames(g, dir)
 	g.True(sliceHas(names, "meta.json"))
 	g.True(sliceHas(names, "std.log"))
-	g.True(sliceHas(names, "daemon.log"))
+	g.True(sliceHas(names, "worker.log"))
 
 	// Deleting the session takes the whole directory with it.
 	g.E(st.DeleteSession("s1"))
@@ -393,7 +393,7 @@ func TestDiskUsage(t *testing.T) {
 	work, err := st.CreateNamespace("work")
 	g.E(err)
 	g.E(os.WriteFile(p.LogFile("a"), make([]byte, 1000), 0o600))
-	g.E(os.WriteFile(p.DaemonLogFile("a"), make([]byte, 24), 0o600))
+	g.E(os.WriteFile(p.WorkerLogFile("a"), make([]byte, 24), 0o600))
 
 	meta, err := os.Stat(p.SessionFile("a"))
 	g.E(err)

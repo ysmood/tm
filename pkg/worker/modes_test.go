@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 import (
 	"strings"
@@ -8,7 +8,7 @@ import (
 )
 
 // modesAfter feeds a raw stream to a screen and returns the tracked terminal
-// state, the way the daemon sees it at attach time.
+// state, the way the worker sees it at attach time.
 func modesAfter(chunks ...string) termModes {
 	s, _ := feed(80, 24, chunks...)
 

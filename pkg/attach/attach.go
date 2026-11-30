@@ -127,7 +127,7 @@ func RestoreFor(inAltScreen bool) []byte {
 
 // Options configures an attach session.
 type Options struct {
-	// Replay asks the daemon to redraw the session's last window of output before
+	// Replay asks the worker to redraw the session's last window of output before
 	// the live stream. It is what an attach or a switch wants; resuming a session
 	// the terminal is still showing leaves it off.
 	Replay bool
@@ -155,7 +155,7 @@ const (
 	// OutcomeMenu means the user pressed the menu key (Ctrl-\). The session keeps
 	// running; the caller opens the menu over it and re-attaches.
 	OutcomeMenu
-	// OutcomeSessionExited means the session's shell exited (or its daemon dropped
+	// OutcomeSessionExited means the session's shell exited (or its worker dropped
 	// the relay), so the session is gone. The caller returns to the top-level menu
 	// rather than leaving tm, so the user can pick or start another session.
 	OutcomeSessionExited
@@ -398,7 +398,7 @@ func (r *relay) session(
 	select {
 	case <-ended:
 		// Input ended: either the user pressed the menu key (r.menu set) or the
-		// local input closed. Either way tell the daemon to drop us — the session
+		// local input closed. Either way tell the worker to drop us — the session
 		// keeps running — and stop this attachment. The Outcome tells the caller
 		// whether to open the menu or leave tm.
 		_ = c.Write(proto.MsgDetach, nil)
@@ -410,7 +410,7 @@ func (r *relay) session(
 		return nil, OutcomeInputEnded, nil
 	case t := <-target:
 		// A target means switch to another session (the Outcome is unused by the
-		// caller). Otherwise the session's shell exited or its daemon dropped the
+		// caller). Otherwise the session's shell exited or its worker dropped the
 		// relay — the session is gone, so app.Run falls back to the top-level menu.
 		if t != nil {
 			return t, OutcomeInputEnded, nil
@@ -443,8 +443,8 @@ func (r *relay) dialSession(dial Dialer, ns, id string, opt Options) (*proto.Con
 	return c, nil
 }
 
-// pumpOutput forwards daemon output to out until the connection closes, the
-// session exits, or the daemon asks the relay to switch — which it reports by
+// pumpOutput forwards worker output to out until the connection closes, the
+// session exits, or the worker asks the relay to switch — which it reports by
 // returning the target (nil otherwise). While forwarding it tracks the
 // alternate-screen state, so leaving the session knows whether sending
 // altScreenExit is needed.

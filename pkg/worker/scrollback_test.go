@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 import (
 	"bytes"
@@ -159,7 +159,7 @@ func TestLogTrimDropsOversizedLine(t *testing.T) {
 	g.Eq(readLog(g, sb), "next\n")
 }
 
-// A daemon opening a log already past the limit (left by an older tm) picks up
+// A worker opening a log already past the limit (left by an older tm) picks up
 // its size, so the first write trims it.
 func TestLogTrimsExistingOversizedLog(t *testing.T) {
 	g := got.T(t)

@@ -1,5 +1,5 @@
 // Package proto defines the wire protocol between an attach client (the relay)
-// and a session daemon: length-prefixed, typed frames over a stream connection.
+// and a session worker: length-prefixed, typed frames over a stream connection.
 package proto
 
 import (
@@ -19,45 +19,45 @@ type MsgType byte
 const (
 	// MsgAttach is the client's first frame: requested history + terminal size.
 	MsgAttach MsgType = iota + 1
-	// MsgInput carries raw keystrokes from client to daemon.
+	// MsgInput carries raw keystrokes from client to worker.
 	MsgInput
-	// MsgResize carries a new terminal size from client to daemon.
+	// MsgResize carries a new terminal size from client to worker.
 	MsgResize
-	// MsgDetach asks the daemon to drop this client (the session keeps running).
+	// MsgDetach asks the worker to drop this client (the session keeps running).
 	MsgDetach
-	// MsgOutput carries raw terminal output from daemon to client.
+	// MsgOutput carries raw terminal output from worker to client.
 	MsgOutput
 	// MsgExit tells the attached client the session is over: its shell exited, so
-	// the daemon is tearing down. The client returns to tm's menu rather than
+	// the worker is tearing down. The client returns to tm's menu rather than
 	// reporting anything about how the shell ended, so there is no payload.
 	MsgExit
-	// MsgSwitch asks the daemon to hand its attached client (the relay) to another
+	// MsgSwitch asks the worker to hand its attached client (the relay) to another
 	// session, so a tm running inside this session can move the terminal there
 	// instead of nesting a new relay. The sender does not attach, so the current
 	// client is not displaced. Payload is a SwitchTarget.
 	MsgSwitch
-	// MsgSwitchTo is the daemon forwarding a switch request to its attached client:
+	// MsgSwitchTo is the worker forwarding a switch request to its attached client:
 	// re-attach to the carried SwitchTarget. Payload is a SwitchTarget.
 	MsgSwitchTo
-	// MsgKill asks the daemon to end the session: terminate the shell, delete the
-	// session's files, and exit. The sender does not attach; the daemon closes the
+	// MsgKill asks the worker to end the session: terminate the shell, delete the
+	// session's files, and exit. The sender does not attach; the worker closes the
 	// connection once teardown is done, so the sender can block on a read to know
 	// the session is gone. No payload.
 	MsgKill
-	// MsgClear asks the daemon to wipe the session's recorded history: its log file
+	// MsgClear asks the worker to wipe the session's recorded history: its log file
 	// is truncated, so a later attach replays nothing of what came before (say, a
 	// secret echoed to the terminal). The session keeps running. The sender does not
-	// attach; the daemon closes the connection once the wipe is done, so the sender
+	// attach; the worker closes the connection once the wipe is done, so the sender
 	// can block on a read to know it happened. No payload.
 	MsgClear
-	// MsgScreen asks the daemon for what the session's main screen shows, rendered
+	// MsgScreen asks the worker for what the session's main screen shows, rendered
 	// as history text: the part of the session's history that has not scrolled
-	// into its log yet. The sender does not attach; the daemon replies with
+	// into its log yet. The sender does not attach; the worker replies with
 	// Output frames and closes the connection, so the sender reads until EOF.
 	MsgScreen
 )
 
-// Attach is the payload of a MsgAttach frame. Replay asks the daemon to redraw
+// Attach is the payload of a MsgAttach frame. Replay asks the worker to redraw
 // the session's screen — a screenful of history above it, sized by Rows —
 // before the live stream: what an attach or a switch wants, so the session's
 // screen is there to look at. Resuming a session the terminal is still showing (esc out of the menu

@@ -149,7 +149,7 @@ func TestMain(m *testing.M) {
 //
 // Doing it here rather than per test is what leaves the tests parallel: only the
 // per-test paths vary (see childEnv), so nothing writes to this environment again
-// once the tests start. It also reaches the daemons a test spawns in-process, whose
+// once the tests start. It also reaches the workers a test spawns in-process, whose
 // shells inherit it.
 func pinEnv() {
 	for _, kv := range os.Environ() {
@@ -179,7 +179,7 @@ type tmEnv struct {
 
 // setupTM prepares an isolated tm installation for an end-to-end test and runs
 // the test in parallel with the others. Any session still running when the test
-// ends is killed (see killLeftoverDaemons), so a detached session never outlives
+// ends is killed (see killLeftoverWorkers), so a detached session never outlives
 // the test that made it.
 func setupTM(t *testing.T) *tmEnv {
 	g := got.T(t)
@@ -199,7 +199,7 @@ func setupTM(t *testing.T) *tmEnv {
 	g.E(err)
 
 	e := &tmEnv{G: g, paths: paths, st: store.New(paths), bin: bin, env: childEnv(paths)}
-	e.killLeftoverDaemons()
+	e.killLeftoverWorkers()
 
 	def, err := e.st.EnsureDefaultNamespace()
 	g.E(err)
@@ -220,10 +220,10 @@ func childEnv(p config.Paths) []string {
 	)
 }
 
-// killLeftoverDaemons registers a cleanup that kills the daemons of any sessions
+// killLeftoverWorkers registers a cleanup that kills the workers of any sessions
 // still running when the test ends. It only ever sees this test's own sessions:
 // the store it reads is the test's private TM_HOME.
-func (e *tmEnv) killLeftoverDaemons() {
+func (e *tmEnv) killLeftoverWorkers() {
 	e.Cleanup(func() {
 		sessions, _ := e.st.ListSessions()
 		for _, s := range sessions {
@@ -234,10 +234,10 @@ func (e *tmEnv) killLeftoverDaemons() {
 	})
 }
 
-// spawn records a session per id (its name too) and starts each one's daemon
+// spawn records a session per id (its name too) and starts each one's worker
 // through the real binary, so a test can begin from live sessions instead of
-// clicking through the menu to create them. It returns the last session's daemon
-// pid, which the daemon records before signalling ready.
+// clicking through the menu to create them. It returns the last session's worker
+// pid, which the worker records before signalling ready.
 func (e *tmEnv) spawn(ids ...string) int {
 	e.Helper()
 
@@ -426,7 +426,7 @@ func (tm *term) menu() int {
 
 // innerTM runs tm from inside the attached session's own shell, the way a user
 // types `tm` there. Its menu is framed inside that session, and picking another
-// session asks this session's daemon to hand the outer relay over rather than
+// session asks this session's worker to hand the outer relay over rather than
 // nesting a second relay. Returns the mark the menu was awaited from.
 func (tm *term) innerTM() int {
 	tm.Helper()
@@ -665,7 +665,7 @@ func (s *safeBuilder) String() string {
 }
 
 // gone polls until check reports the thing it watches has disappeared, or the
-// timeout elapses. Teardown is asynchronous — a daemon deletes its session's
+// timeout elapses. Teardown is asynchronous — a worker deletes its session's
 // record and is reaped by init on its own schedule — so its effects are polled
 // for rather than assumed.
 func gone(check func() bool) bool {
@@ -685,7 +685,7 @@ func gone(check func() bool) bool {
 }
 
 // recordGone reports whether the session's store record disappears in time; the
-// daemon deletes it during teardown.
+// worker deletes it during teardown.
 func (e *tmEnv) recordGone(id string) bool {
 	return gone(func() bool {
 		_, err := e.st.GetSession(id)

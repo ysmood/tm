@@ -27,7 +27,7 @@ func Run() error {
 	}
 
 	// Inside a session this tm has no relay of its own: picking a session hands the
-	// outer relay over via the daemon, so there is no menu/relay loop to run here.
+	// outer relay over via the worker, so there is no menu/relay loop to run here.
 	if os.Getenv(config.EnvSession) != "" {
 		return runInSession(api)
 	}
@@ -43,8 +43,8 @@ func openAPI() (client.API, error) {
 		return nil, err
 	}
 
-	// Session daemons run this same tm binary, re-executed with the hidden
-	// __daemon subcommand (see server.Spawn).
+	// Session workers run this same tm binary, re-executed with the hidden
+	// __worker subcommand (see server.Spawn).
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -234,7 +234,7 @@ type menuState struct {
 // afterRelay folds a relay run's outcome into the menu's next framing; done
 // reports that local input ended (the terminal went away), so tm should leave.
 //
-// A relay error means the daemon was unreachable (a dead session): reap it so
+// A relay error means the worker was unreachable (a dead session): reap it so
 // it stops reappearing in the menu — otherwise re-selecting it bounces back
 // forever — and note it on the reopened top-level menu. OutcomeMenu (Ctrl-\)
 // reopens the menu framed as in-session, so esc resumes and a pick switches,
@@ -461,7 +461,7 @@ func (g promptGuard) restorePrompt(notices []string) {
 
 // runInSession handles tm launched from inside a session's shell. The menu here
 // drives the outer relay: picking another session asks the current session's
-// daemon to hand that relay over (a switch), while esc or /detach-session just
+// worker to hand that relay over (a switch), while esc or /detach-session just
 // leaves this inner tm, dropping back into the session. There is no relay to run
 // in this process, so unlike runMenu it never attaches.
 func runInSession(api client.API) error {
@@ -473,7 +473,7 @@ func runInSession(api client.API) error {
 	}
 
 	if res.Action == tui.ActionSwitch {
-		// Hand the relay to the target. Non-fatal — if the current session's daemon
+		// Hand the relay to the target. Non-fatal — if the current session's worker
 		// can't be reached the user just stays put.
 		tgt := proto.SwitchTarget{NS: res.NS, ID: res.ID, Name: sessionName(api, res.NS, res.ID)}
 		if serr := api.SwitchSession(cur.curID, tgt); serr != nil {
@@ -502,7 +502,7 @@ func runInSession(api client.API) error {
 	return nil
 }
 
-// currentSession is the session this tm runs inside, from the marker the daemon
+// currentSession is the session this tm runs inside, from the marker the worker
 // sets in every session shell's environment (config.EnvSession). Its name and
 // namespace come from the session itself; if it is gone, only the id is known.
 func currentSession(api client.API) menuState {

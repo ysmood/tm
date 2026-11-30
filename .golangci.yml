@@ -26,7 +26,7 @@ linters:
     - testpackage # some tests are internal on purpose (to reach unexported funcs)
     - thelper # got helpers take got.G, not *testing.T, so the rule misfires
     - usetesting # tests use os.MkdirTemp("/tmp") deliberately (short socket paths)
-    - noctx # detached daemon / build subprocesses intentionally omit a context
+    - noctx # detached worker / build subprocesses intentionally omit a context
     - err113 # dynamic fmt.Errorf messages are fine for this CLI
     - exhaustive # message-dispatch switches intentionally ignore other cases
     - recvcheck # the Bubble Tea Model mixes value (Update/View) and pointer receivers

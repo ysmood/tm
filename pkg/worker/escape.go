@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 const (
 	esc = 0x1b

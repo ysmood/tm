@@ -922,7 +922,7 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// killSession ends the chosen session: the controller asks its daemon to shut
+// killSession ends the chosen session: the controller asks its worker to shut
 // down, which terminates the shell and removes the session's files. The menu
 // then returns to the main list — rebuilt, so the session is gone from it — and
 // the kill is printed above the picker (like a rename), where it stays in the
@@ -952,7 +952,7 @@ func (m Model) killSession(p sessPayload) (tea.Model, tea.Cmd) {
 }
 
 // clearHistory wipes the chosen session's recorded history: the controller asks
-// its daemon to empty the in-memory scrollback and truncate the log file, so
+// its worker to empty the in-memory scrollback and truncate the log file, so
 // nothing of the session's past (say, a secret echoed to the terminal) can be
 // replayed on a later attach. The session keeps running and — unlike a kill —
 // clearing disturbs nothing on screen, so even the current session is handled
@@ -1107,7 +1107,7 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 		}
 
 		// The attach replays the session's window, which is what makes the shell's
-		// first prompt show up: the daemon reports ready as soon as the shell starts,
+		// first prompt show up: the worker reports ready as soon as the shell starts,
 		// which can be after it has already printed its prompt into the log — common
 		// on Linux, rare on macOS — so without a replay the prompt is recorded but
 		// never sent, and the new session opens to a blank screen until the user

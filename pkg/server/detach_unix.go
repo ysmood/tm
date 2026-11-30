@@ -7,11 +7,11 @@ import (
 	"syscall"
 )
 
-// configureDaemonSysProc detaches the daemon from the launching terminal by
+// configureWorkerSysProc detaches the worker from the launching terminal by
 // putting it in a new session (Setsid), so closing that terminal won't send it
-// SIGHUP. The daemon has no controlling terminal of its own; only the shell it
+// SIGHUP. The worker has no controlling terminal of its own; only the shell it
 // runs (via go-pty) gets one, on the PTY slave.
-func configureDaemonSysProc(cmd *exec.Cmd) {
+func configureWorkerSysProc(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}

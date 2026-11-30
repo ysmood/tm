@@ -1,8 +1,8 @@
-// Package daemon implements a per-session background process: it owns the
+// Package worker implements a per-session background process: it owns the
 // session's shell in a pseudo-terminal, records scrollback, and serves attach
 // connections over the session socket. One session has at most one attached
 // client at a time; attaching again displaces the previous client.
-package daemon
+package worker
 
 import (
 	"bytes"
@@ -42,14 +42,14 @@ var softReset = []byte("\x1b[!p\x1b[=0;1u\x1b[>4m")
 var clearedHint = []byte(
 	"\x1b[38;5;245m[tm history cleared here - might need to press enter for a prompt]\x1b[0m\r\n")
 
-// Daemon owns one session's PTY and serves attach connections.
-type Daemon struct {
+// Worker owns one session's PTY and serves attach connections.
+type Worker struct {
 	paths config.Paths
 	sess  store.Session
 	pty   *pty.PTY
 	sb    *scrollback
 	ln    net.Listener
-	lock  *os.File // held for the daemon's lifetime; see holdLock
+	lock  *os.File // held for the worker's lifetime; see holdLock
 
 	mu     sync.Mutex
 	client *proto.Conn // currently attached client, or nil
@@ -72,21 +72,21 @@ type Daemon struct {
 // Start opens the PTY running the session's shell and begins serving on the
 // session socket. The PTY and accept loops run in background goroutines; use
 // Wait to block until the shell exits.
-func Start(p config.Paths, sess store.Session) (*Daemon, error) {
+func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	if err := p.EnsureDirs(); err != nil {
 		return nil, err
 	}
 
 	// The session's log lives in the session's own directory, which normally
 	// exists already (the store wrote the metadata there); create it anyway so a
-	// daemon started against a hand-made session still records its scrollback.
+	// worker started against a hand-made session still records its scrollback.
 	if err := p.EnsureSessionDir(sess.ID); err != nil {
 		return nil, err
 	}
 
 	// Taken before anything else, and before the caller records this process's
 	// PID: a session with a recorded PID and a free lock is then known dead (see
-	// ProbeLock), with no window where a live daemon looks otherwise.
+	// ProbeLock), with no window where a live worker looks otherwise.
 	lock, err := holdLock(p.LockFile(sess.ID))
 	if err != nil {
 		return nil, err
@@ -121,7 +121,7 @@ func Start(p config.Paths, sess store.Session) (*Daemon, error) {
 		return nil, err
 	}
 
-	d := &Daemon{
+	w := &Worker{
 		paths: p,
 		sess:  sess,
 		pty:   tp,
@@ -132,15 +132,15 @@ func Start(p config.Paths, sess store.Session) (*Daemon, error) {
 		rows:  defaultRows,
 		done:  make(chan struct{}),
 	}
-	go d.acceptLoop()
-	go d.ptyLoop()
+	go w.acceptLoop()
+	go w.ptyLoop()
 
-	return d, nil
+	return w, nil
 }
 
 // Wait blocks until the shell exits and cleanup has run.
-func (d *Daemon) Wait() error {
-	<-d.done
+func (w *Worker) Wait() error {
+	<-w.done
 
 	return nil
 }
@@ -152,37 +152,37 @@ func (d *Daemon) Wait() error {
 // surviving it would live on as orphans nothing tracks. The natural-exit path
 // (ptyLoop reaching shutdown) never signals, so background jobs meant to
 // outlive their shell (nohup and the like) still can.
-func (d *Daemon) Close() error {
-	killShell(d.pty)
-	d.shutdown()
+func (w *Worker) Close() error {
+	killShell(w.pty)
+	w.shutdown()
 
 	return nil
 }
 
 // ptyLoop pumps PTY output to scrollback and the attached client until the
 // shell exits. Each chunk reaches the screen and the client under one hold of
-// d.mu, so an attach (which paints the screen under d.mu) sees every chunk
+// w.mu, so an attach (which paints the screen under w.mu) sees every chunk
 // either already on the screen it paints or still to come as live output —
 // never both, which would apply a relative cursor move twice.
-func (d *Daemon) ptyLoop() {
+func (w *Worker) ptyLoop() {
 	buf := make([]byte, readBufSize)
 
 	for {
-		n, err := d.pty.Read(buf)
+		n, err := w.pty.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
 
-			d.mu.Lock()
-			d.sb.Write(chunk)
+			w.mu.Lock()
+			w.sb.Write(chunk)
 
-			if d.client != nil {
-				werr := d.client.Write(proto.MsgOutput, chunk)
+			if w.client != nil {
+				werr := w.client.Write(proto.MsgOutput, chunk)
 				if werr != nil {
-					_ = d.client.Close()
-					d.client = nil
+					_ = w.client.Close()
+					w.client = nil
 				}
 			}
-			d.mu.Unlock()
+			w.mu.Unlock()
 		}
 
 		if err != nil {
@@ -190,22 +190,22 @@ func (d *Daemon) ptyLoop() {
 		}
 	}
 
-	_ = d.pty.Wait()
-	d.shutdown()
+	_ = w.pty.Wait()
+	w.shutdown()
 }
 
-func (d *Daemon) acceptLoop() {
+func (w *Worker) acceptLoop() {
 	for {
-		conn, err := d.ln.Accept()
+		conn, err := w.ln.Accept()
 		if err != nil {
 			return // listener closed during shutdown
 		}
 
-		go d.handleConn(conn)
+		go w.handleConn(conn)
 	}
 }
 
-func (d *Daemon) handleConn(nc net.Conn) {
+func (w *Worker) handleConn(nc net.Conn) {
 	c := proto.NewConn(nc)
 	defer func() { _ = c.Close() }()
 
@@ -218,7 +218,7 @@ func (d *Daemon) handleConn(nc net.Conn) {
 	// session: forward it to the attached relay and close, without attaching (so
 	// the current client is not displaced).
 	if mt == proto.MsgSwitch {
-		d.forwardSwitch(payload)
+		w.forwardSwitch(payload)
 
 		return
 	}
@@ -228,7 +228,7 @@ func (d *Daemon) handleConn(nc net.Conn) {
 	// session's files. It runs synchronously here, so the deferred close of this
 	// connection tells the killer that teardown is done.
 	if mt == proto.MsgKill {
-		_ = d.Close()
+		_ = w.Close()
 
 		return
 	}
@@ -237,9 +237,9 @@ func (d *Daemon) handleConn(nc net.Conn) {
 	// history text, so /history can page it after the log (which holds only what
 	// has scrolled off). The deferred close of this connection ends the reply.
 	if mt == proto.MsgScreen {
-		d.mu.Lock()
-		snap := d.sb.Snapshot()
-		d.mu.Unlock()
+		w.mu.Lock()
+		snap := w.sb.Snapshot()
+		w.mu.Unlock()
 
 		sendFrames(c, snap)
 
@@ -251,11 +251,11 @@ func (d *Daemon) handleConn(nc net.Conn) {
 	// attached client run on undisturbed; the deferred close of this connection
 	// tells the requester the wipe is done.
 	if mt == proto.MsgClear {
-		_ = d.sb.Clear()
+		_ = w.sb.Clear()
 
-		d.mu.Lock()
-		d.cleared = true
-		d.mu.Unlock()
+		w.mu.Lock()
+		w.cleared = true
+		w.mu.Unlock()
 
 		return
 	}
@@ -269,28 +269,28 @@ func (d *Daemon) handleConn(nc net.Conn) {
 		return
 	}
 
-	if !d.register(c, att) {
+	if !w.register(c, att) {
 		return
 	}
 
-	d.serveInput(c)
+	w.serveInput(c)
 
-	d.mu.Lock()
-	if d.client == c {
-		d.client = nil
+	w.mu.Lock()
+	if w.client == c {
+		w.client = nil
 	}
-	d.mu.Unlock()
+	w.mu.Unlock()
 }
 
 // forwardSwitch relays a switch request to the currently attached client (the
 // relay), telling it to re-attach to another session. It is best-effort: with no
 // client attached there is nothing to hand over.
-func (d *Daemon) forwardSwitch(payload []byte) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func (w *Worker) forwardSwitch(payload []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
-	if d.client != nil {
-		_ = d.client.Write(proto.MsgSwitchTo, payload)
+	if w.client != nil {
+		_ = w.client.Write(proto.MsgSwitchTo, payload)
 	}
 }
 
@@ -299,23 +299,23 @@ func (d *Daemon) forwardSwitch(payload []byte) {
 // it — including the repaint a resize provokes from a
 // running full-screen app, which is why the resize also happens under the
 // lock. It returns false if the client went away during the replay.
-func (d *Daemon) register(c *proto.Conn, att proto.Attach) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func (w *Worker) register(c *proto.Conn, att proto.Attach) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
-	resized := d.resizeTo(int(att.Cols), int(att.Rows))
+	resized := w.resizeTo(int(att.Cols), int(att.Rows))
 
-	if d.client != nil {
-		_ = d.client.Close()
+	if w.client != nil {
+		_ = w.client.Close()
 	}
 
-	d.client = c
+	w.client = c
 
 	// Resuming a session whose screen is still up replays nothing; the menu may
 	// just have closed over it, though, so the repaint decision below applies
 	// either way.
-	if att.Replay && !sendFrames(c, d.replayStream(int(att.Rows))) {
-		d.client = nil
+	if att.Replay && !sendFrames(c, w.replayStream(int(att.Rows))) {
+		w.client = nil
 
 		return false
 	}
@@ -326,8 +326,8 @@ func (d *Daemon) register(c *proto.Conn, att proto.Attach) bool {
 	// above already made it repaint; an attach at the same size delivered no
 	// SIGWINCH, so nudge one out of it. The mutex order guarantees the repaint
 	// reaches the client after the replay.
-	if d.sb.Alt() && !resized {
-		go d.nudgeRepaint(d.cols, d.rows)
+	if w.sb.Alt() && !resized {
+		go w.nudgeRepaint(w.cols, w.rows)
 	}
 
 	return true
@@ -335,24 +335,24 @@ func (d *Daemon) register(c *proto.Conn, att proto.Attach) bool {
 
 // resizeTo applies an attach's terminal size to the session when it is valid and
 // actually different, reporting whether a resize happened. The caller holds
-// d.mu.
-func (d *Daemon) resizeTo(cols, rows int) bool {
-	if cols <= 0 || rows <= 0 || (cols == d.cols && rows == d.rows) {
+// w.mu.
+func (w *Worker) resizeTo(cols, rows int) bool {
+	if cols <= 0 || rows <= 0 || (cols == w.cols && rows == w.rows) {
 		return false
 	}
 
-	d.applySize(cols, rows)
+	w.applySize(cols, rows)
 
 	return true
 }
 
 // applySize resizes the shadow screen, then the PTY. In that order, the screen
 // is already at the new size when the program's redraw for it arrives. The
-// caller holds d.mu.
-func (d *Daemon) applySize(cols, rows int) {
-	d.sb.Resize(cols, rows)
-	_ = d.pty.Resize(cols, rows)
-	d.cols, d.rows = cols, rows
+// caller holds w.mu.
+func (w *Worker) applySize(cols, rows int) {
+	w.sb.Resize(cols, rows)
+	_ = w.pty.Resize(cols, rows)
+	w.cols, w.rows = cols, rows
 }
 
 // replayStream assembles what a replaying attach sends: a soft reset, the log's
@@ -362,17 +362,17 @@ func (d *Daemon) applySize(cols, rows int) {
 // The log holds clean text and color, so the history carries no probes to answer
 // and no clears to re-run; it only needs its bare newlines turned back into CRLF
 // for a terminal in raw mode. When a wipe left nothing to show, the replay
-// explains the blank screen instead (see clearedHint). The caller holds d.mu.
-func (d *Daemon) replayStream(rows int) []byte {
+// explains the blank screen instead (see clearedHint). The caller holds w.mu.
+func (w *Worker) replayStream(rows int) []byte {
 	if rows <= 0 {
-		rows = d.rows
+		rows = w.rows
 	}
 
-	hist := d.sb.History(rows)
+	hist := w.sb.History(rows)
 
 	b := append([]byte{}, softReset...)
 
-	if len(hist) == 0 && d.cleared && d.sb.Blank() && !d.sb.Alt() {
+	if len(hist) == 0 && w.cleared && w.sb.Blank() && !w.sb.Alt() {
 		return append(b, clearedHint...)
 	}
 
@@ -381,11 +381,11 @@ func (d *Daemon) replayStream(rows int) []byte {
 		b = append(b, "\r\n"...) // the log ends mid-line: its rest is the screen's first row
 	}
 
-	return append(b, d.sb.Paint()...)
+	return append(b, w.sb.Paint()...)
 }
 
 // sendFrames writes p to c as Output frames, split so each fits a frame's
-// payload limit, reporting whether every write succeeded. The caller holds d.mu,
+// payload limit, reporting whether every write succeeded. The caller holds w.mu,
 // so no live output can land between the frames.
 func sendFrames(c *proto.Conn, p []byte) bool {
 	for len(p) > 0 {
@@ -414,37 +414,37 @@ const repaintDelay = 50 * time.Millisecond
 // "repaint" signal, and apps checking that the size actually changed ignore
 // same-size events. Each step yields to any real resize that lands mid-nudge
 // (see setSize), so a client resizing during the nudge wins.
-func (d *Daemon) nudgeRepaint(cols, rows int) {
+func (w *Worker) nudgeRepaint(cols, rows int) {
 	nudgeCols, nudgeRows := cols, rows-1
 	if rows <= 1 {
 		nudgeCols, nudgeRows = cols+1, rows
 	}
 
-	if !d.setSize(nudgeCols, nudgeRows, cols, rows) {
+	if !w.setSize(nudgeCols, nudgeRows, cols, rows) {
 		return
 	}
 
 	time.Sleep(repaintDelay)
 
-	d.setSize(cols, rows, nudgeCols, nudgeRows)
+	w.setSize(cols, rows, nudgeCols, nudgeRows)
 }
 
 // clientResize applies a resize sent by the attached client and records it in
 // the size mirror, so attach-time comparisons and a nudge in flight see the
 // PTY's real size.
-func (d *Daemon) clientResize(cols, rows int) {
+func (w *Worker) clientResize(cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
-	if cols == d.cols && rows == d.rows {
+	if cols == w.cols && rows == w.rows {
 		return
 	}
 
-	d.applySize(cols, rows)
+	w.applySize(cols, rows)
 }
 
 // setSize resizes the PTY to cols×rows provided its size is still
@@ -452,16 +452,16 @@ func (d *Daemon) clientResize(cols, rows int) {
 // step from stomping a real resize that landed in between. It is the nudge's
 // resize, so it leaves the shadow screen alone: the client's terminal never
 // changed size, and the app's final repaint is for the size it is restored to.
-func (d *Daemon) setSize(cols, rows, fromCols, fromRows int) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func (w *Worker) setSize(cols, rows, fromCols, fromRows int) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 
-	if d.cols != fromCols || d.rows != fromRows {
+	if w.cols != fromCols || w.rows != fromRows {
 		return false
 	}
 
-	_ = d.pty.Resize(cols, rows)
-	d.cols, d.rows = cols, rows
+	_ = w.pty.Resize(cols, rows)
+	w.cols, w.rows = cols, rows
 
 	return true
 }
@@ -475,7 +475,7 @@ func crlf(p []byte) []byte {
 }
 
 // serveInput processes client frames until detach, a read error, or EOF.
-func (d *Daemon) serveInput(c *proto.Conn) {
+func (w *Worker) serveInput(c *proto.Conn) {
 	for {
 		mt, payload, err := c.Read()
 		if err != nil {
@@ -484,10 +484,10 @@ func (d *Daemon) serveInput(c *proto.Conn) {
 
 		switch mt {
 		case proto.MsgInput:
-			_, _ = d.pty.Write(payload)
+			_, _ = w.pty.Write(payload)
 		case proto.MsgResize:
 			if r, derr := proto.DecodeResize(payload); derr == nil {
-				d.clientResize(int(r.Cols), int(r.Rows))
+				w.clientResize(int(r.Cols), int(r.Rows))
 			}
 		case proto.MsgDetach:
 			return
@@ -497,26 +497,26 @@ func (d *Daemon) serveInput(c *proto.Conn) {
 
 // shutdown runs exactly once: tells the attached client the session is over,
 // closes resources, removes the session's files, and unblocks Wait.
-func (d *Daemon) shutdown() {
-	d.once.Do(func() {
-		d.mu.Lock()
-		if d.client != nil {
-			_ = d.client.Write(proto.MsgExit, nil)
-			_ = d.client.Close()
-			d.client = nil
+func (w *Worker) shutdown() {
+	w.once.Do(func() {
+		w.mu.Lock()
+		if w.client != nil {
+			_ = w.client.Write(proto.MsgExit, nil)
+			_ = w.client.Close()
+			w.client = nil
 		}
-		d.mu.Unlock()
+		w.mu.Unlock()
 
-		_ = d.ln.Close()
-		_ = d.pty.Close()
-		_ = d.sb.Close()
-		_ = store.New(d.paths).DeleteSession(d.sess.ID)
-		_ = d.lock.Close() // after the delete, so the session never looks dead while listed
-		close(d.done)
+		_ = w.ln.Close()
+		_ = w.pty.Close()
+		_ = w.sb.Close()
+		_ = store.New(w.paths).DeleteSession(w.sess.ID)
+		_ = w.lock.Close() // after the delete, so the session never looks dead while listed
+		close(w.done)
 	})
 }
 
-// sessionEnv returns the environment for the session's shell: the daemon's
+// sessionEnv returns the environment for the session's shell: the worker's
 // environment with TERM ensured, config.EnvSession set to the session id and
 // config.EnvNamespace set to the session's namespace, so a tm launched inside the
 // session knows which session and namespace it is in. Any EnvSession/EnvNamespace

@@ -12,7 +12,7 @@ import (
 // Windows, which has no SIGWINCH.
 const resizePollInterval = 250 * time.Millisecond
 
-// watchResize polls the terminal size and forwards changes to the daemon. It
+// watchResize polls the terminal size and forwards changes to the worker. It
 // returns a function that stops watching.
 func watchResize(c *proto.Conn) func() {
 	stop := make(chan struct{})

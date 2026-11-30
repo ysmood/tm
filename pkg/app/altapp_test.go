@@ -61,7 +61,7 @@ func TestMenuKeyAfterReattachIntoFullScreenApp(t *testing.T) {
 // TestResumeRepaintsFullScreenApp pins the fix for the menu leaving a hole in
 // a live full-screen app: Ctrl-\ draws the menu over the app's alt screen, and
 // esc (resume) erases the menu's rows — output the app knows nothing about.
-// A resume replays nothing by design, so the daemon must instead nudge the
+// A resume replays nothing by design, so the worker must instead nudge the
 // app itself to repaint (it answers the size-change signal like any TUI).
 func TestResumeRepaintsFullScreenApp(t *testing.T) {
 	e := setupTM(t)

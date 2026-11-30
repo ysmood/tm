@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 import (
 	"bytes"
@@ -105,7 +105,7 @@ func (s *screen) snapshot() []byte {
 
 // paint returns the escape stream that reproduces the screen on a client
 // terminal of the same size that has just been soft-reset (see softReset in
-// daemon.go), with whatever it showed before scrolled up out of the way.
+// worker.go), with whatever it showed before scrolled up out of the way.
 //
 // The main screen is printed row by row, top to bottom — each row cleared past
 // its text, so nothing the client showed before survives — which leaves the

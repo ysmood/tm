@@ -12,14 +12,14 @@ import (
 	"github.com/ysmood/tm/pkg/proto"
 )
 
-// TestSpawnDetachedDaemon spawns a detached session daemon through the real
+// TestSpawnDetachedWorker spawns a detached session worker through the real
 // binary, then attaches over its socket to prove the re-exec, the readiness
 // handshake and the lifecycle cleanup all work end to end.
-func TestSpawnDetachedDaemon(t *testing.T) {
+func TestSpawnDetachedWorker(t *testing.T) {
 	e := setupTM(t)
 
 	pid := e.spawn("d1")
-	e.Desc("the daemon must record its own pid into the session record").Gt(pid, 0)
+	e.Desc("the worker must record its own pid into the session record").Gt(pid, 0)
 
 	// Attach and run a command through the persistent shell.
 	nc, err := proto.Dial(proto.SockAddr(e.paths, "d1"))
@@ -32,7 +32,7 @@ func TestSpawnDetachedDaemon(t *testing.T) {
 	e.E(c.Write(proto.MsgInput, []byte("echo spawned-ok\n")))
 	e.True(readContains(nc, c, "spawned-ok"))
 
-	// Exiting the shell ends the daemon, which removes the session's files.
+	// Exiting the shell ends the worker, which removes the session's files.
 	e.E(c.Write(proto.MsgInput, []byte("exit\n")))
 	e.True(e.recordGone("d1"))
 }
@@ -74,7 +74,7 @@ func TestRelayUnderPTY(t *testing.T) {
 }
 
 // TestRelaySwitchesSessions proves the real relay switches sessions in place
-// instead of nesting: a relay attached to session aaa is told (via aaa's daemon,
+// instead of nesting: a relay attached to session aaa is told (via aaa's worker,
 // exactly as an in-session tm would) to hand over to bbb, and afterwards the same
 // terminal is driving bbb. Each session reports its identity via $TM_SESSION, so
 // the WHO= markers come from the session's own shell, not the echoed input.
@@ -87,7 +87,7 @@ func TestRelaySwitchesSessions(t *testing.T) {
 	tm.write("echo WHO=$TM_SESSION" + keyEnter)
 	tm.must("WHO=aaa")
 
-	// Ask aaa's daemon to hand the relay to bbb — what controller.Switch does,
+	// Ask aaa's worker to hand the relay to bbb — what controller.Switch does,
 	// including the target's display name so the relay can announce the switch.
 	nc, err := proto.Dial(proto.SockAddr(e.paths, "aaa"))
 	e.E(err)
@@ -95,7 +95,7 @@ func TestRelaySwitchesSessions(t *testing.T) {
 	conn := proto.NewConn(nc)
 	e.E(conn.Write(proto.MsgSwitch, proto.SwitchTarget{ID: "bbb", Name: "bbb"}.Encode()))
 
-	// Block until the daemon closes the connection, which is how it acknowledges
+	// Block until the worker closes the connection, which is how it acknowledges
 	// having forwarded the request to the relay.
 	for {
 		if _, _, rerr := conn.Read(); rerr != nil {

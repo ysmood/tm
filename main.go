@@ -1,5 +1,5 @@
 // Command tm is a lightweight terminal multiplexer manager. Running it with no
-// arguments opens the interactive menu; the hidden __daemon and __attach
+// arguments opens the interactive menu; the hidden __worker and __attach
 // subcommands are used internally to run and connect to persistent sessions.
 package main
 
@@ -14,8 +14,8 @@ import (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
-		case "__daemon":
-			exit(app.RunDaemon(sessionID("daemon", os.Args[2:])), "daemon")
+		case "__worker":
+			exit(app.RunWorker(sessionID("worker", os.Args[2:])), "worker")
 
 			return
 		case "__attach":

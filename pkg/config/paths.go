@@ -9,7 +9,7 @@ import (
 // EnvHome overrides the default storage root when set.
 const EnvHome = "TM_HOME"
 
-// EnvSession names the session a shell belongs to. The daemon sets it (to the
+// EnvSession names the session a shell belongs to. The worker sets it (to the
 // session id) in every session shell's environment, so a tm launched from inside
 // a session can tell which session it is running in.
 const EnvSession = "TM_SESSION"
@@ -22,7 +22,7 @@ const EnvNamespace = "TM_NAMESPACE"
 // EnvRuntime overrides the directory holding tm's per-session unix sockets (unix
 // only). It defaults to /tmp/tm-<uid>; set it to relocate the sockets, e.g. onto a
 // per-user runtime tmpfs. It must resolve to the same path for every tm that talks
-// to a session — the daemon that spawns listens there and later attaches dial it —
+// to a session — the worker that spawns listens there and later attaches dial it —
 // so pin it in a shared profile, not per-connection. tm intentionally does not fall
 // back to $XDG_RUNTIME_DIR; see defaultRuntime.
 const EnvRuntime = "TM_RUNTIME"
@@ -64,7 +64,7 @@ func (p Paths) Namespaces() string { return filepath.Join(p.Home, "namespaces") 
 func (p Paths) NamespaceDir(id string) string { return filepath.Join(p.Namespaces(), id) }
 
 // SessionDir is a session's own directory: everything persistent it owns — its
-// metadata, its scrollback log, its daemon's diagnostics — lives inside, so the
+// metadata, its scrollback log, its worker's diagnostics — lives inside, so the
 // session is one self-contained thing to inspect, back up, or delete.
 func (p Paths) SessionDir(id string) string {
 	return filepath.Join(p.Sessions(), id)
@@ -89,7 +89,7 @@ func (p Paths) SessionFile(id string) string {
 }
 
 // LogFile is the scrollback log path for a session id: every line that scrolled
-// off the session's screen, as clean text and color, recorded by its daemon —
+// off the session's screen, as clean text and color, recorded by its worker —
 // the only place its history lives.
 func (p Paths) LogFile(id string) string {
 	return filepath.Join(p.SessionDir(id), "std.log")
@@ -106,25 +106,25 @@ func (p Paths) NamespaceFile(id string) string {
 	return filepath.Join(p.NamespaceDir(id), "meta.json")
 }
 
-// ReadyFile is the marker a daemon writes once it is serving; the spawner polls
+// ReadyFile is the marker a worker writes once it is serving; the spawner polls
 // for it as a readiness handshake.
 func (p Paths) ReadyFile(id string) string {
 	return filepath.Join(p.sock(), id+".ready")
 }
 
-// DaemonLogFile captures a daemon process's own stdout/stderr for diagnostics
+// WorkerLogFile captures a worker process's own stdout/stderr for diagnostics
 // (distinct from the session's scrollback log).
-func (p Paths) DaemonLogFile(id string) string {
-	return filepath.Join(p.SessionDir(id), "daemon.log")
+func (p Paths) WorkerLogFile(id string) string {
+	return filepath.Join(p.SessionDir(id), "worker.log")
 }
 
-// LockFile is the file a session's daemon holds an exclusive lock on for as long
+// LockFile is the file a session's worker holds an exclusive lock on for as long
 // as it runs. The OS drops the lock when the process dies however it dies, so a
-// free lock proves the daemon is gone even when its recorded PID has since been
-// handed to an unrelated process (see daemon.ProbeLock). It lives in the session's
+// free lock proves the worker is gone even when its recorded PID has since been
+// handed to an unrelated process (see worker.ProbeLock). It lives in the session's
 // own directory rather than next to the socket, so a /tmp cleaner can't take it.
 func (p Paths) LockFile(id string) string {
-	return filepath.Join(p.SessionDir(id), "daemon.lock")
+	return filepath.Join(p.SessionDir(id), "worker.lock")
 }
 
 // EnsureDirs creates Home and the directories shared by every session.
@@ -140,7 +140,7 @@ func (p Paths) EnsureDirs() error {
 }
 
 // EnsureSessionDir creates a session's own directory, so its metadata, log and
-// daemon log can be written into it.
+// worker log can be written into it.
 func (p Paths) EnsureSessionDir(id string) error {
 	return os.MkdirAll(p.SessionDir(id), 0o700)
 }

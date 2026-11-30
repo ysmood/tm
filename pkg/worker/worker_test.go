@@ -1,6 +1,6 @@
 //go:build unix
 
-package daemon_test
+package worker_test
 
 import (
 	"io"
@@ -15,12 +15,12 @@ import (
 
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
-	"github.com/ysmood/tm/pkg/daemon"
+	"github.com/ysmood/tm/pkg/worker"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
 
-func setupDaemon(t *testing.T) (got.G, *store.Store, config.Paths) {
+func setupWorker(t *testing.T) (got.G, *store.Store, config.Paths) {
 	g := got.T(t)
 	g.PanicAfter(15 * time.Second)
 	// Sockets need a short path (sun_path limit), so keep Runtime under /tmp;
@@ -36,7 +36,7 @@ func setupDaemon(t *testing.T) (got.G, *store.Store, config.Paths) {
 }
 
 // testNamespace is the namespace id the test sessions are filed under; which
-// one does not matter to a daemon.
+// one does not matter to a worker.
 const testNamespace = "default"
 
 func makeSession(g got.G, st *store.Store, id string) store.Session {
@@ -65,7 +65,7 @@ func dialAttach(g got.G, addr string, att proto.Attach) (net.Conn, *proto.Conn) 
 	return nc, c
 }
 
-// readTimeout bounds every wait for a daemon's output. Generous, since the wait
+// readTimeout bounds every wait for a worker's output. Generous, since the wait
 // ends as soon as the bytes arrive.
 const readTimeout = 10 * time.Second
 
@@ -97,10 +97,10 @@ func readUntil(nc net.Conn, c *proto.Conn, want string) bool {
 }
 
 func TestAttachInputOutputAndExit(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "echo1")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -120,13 +120,13 @@ func TestAttachInputOutputAndExit(t *testing.T) {
 	g.Err(gerr)
 }
 
-// The daemon exports the session id to its shell as config.EnvSession, so a tm
+// The worker exports the session id to its shell as config.EnvSession, so a tm
 // launched inside the session can tell which session it is running in.
 func TestSessionShellHasSessionEnv(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "envid")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -141,14 +141,14 @@ func TestSessionShellHasSessionEnv(t *testing.T) {
 	g.True(readUntil(nc, c, "ENVMARK-envid-END"))
 }
 
-// A MsgSwitch connection tells the daemon to hand its attached client (the
-// relay) to another session: the daemon forwards it as MsgSwitchTo and does not
+// A MsgSwitch connection tells the worker to hand its attached client (the
+// relay) to another session: the worker forwards it as MsgSwitchTo and does not
 // displace the client.
 func TestSwitchForwardedToClient(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "swsrc")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -182,10 +182,10 @@ func TestSwitchForwardedToClient(t *testing.T) {
 // session's metadata is removed, and the killer's connection closes only once
 // teardown is done.
 func TestKillSession(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "kill1")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -199,7 +199,7 @@ func TestKillSession(t *testing.T) {
 	g.True(readUntil(nc, c, "kill-ready"))
 
 	// A separate (non-attaching) connection requests the kill, then blocks until
-	// the daemon closes it — the signal that teardown finished.
+	// the worker closes it — the signal that teardown finished.
 	ctl, derr := proto.Dial(proto.SockAddr(p, sess.ID))
 	g.E(derr)
 
@@ -210,7 +210,7 @@ func TestKillSession(t *testing.T) {
 
 	_ = ctl.SetReadDeadline(time.Now().Add(readTimeout))
 	_, _, rerr := cc.Read()
-	g.Is(rerr, io.EOF) // not a timeout: the daemon closed after tearing down
+	g.Is(rerr, io.EOF) // not a timeout: the worker closed after tearing down
 
 	g.E(d.Wait())
 
@@ -231,14 +231,14 @@ func TestKillSession(t *testing.T) {
 // cursor or prompt to see); the hint retires as soon as new output is recorded,
 // and a resume-style attach never shows it.
 func TestClearHistory(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "clear1")
 
-	// Seed on-disk history from "before this daemon" too, so the wipe is proven
+	// Seed on-disk history from "before this worker" too, so the wipe is proven
 	// against the whole log file, not just what this run appended.
 	g.E(os.WriteFile(p.LogFile(sess.ID), []byte("SEEDED-SECRET\n"), 0o600))
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -246,7 +246,7 @@ func TestClearHistory(t *testing.T) {
 	nc, c := dialAttach(g, proto.SockAddr(p, sess.ID), proto.Attach{Cols: 80, Rows: 24})
 	defer nc.Close()
 
-	// Produce live output; once it is read back it has been recorded (the daemon
+	// Produce live output; once it is read back it has been recorded (the worker
 	// writes scrollback before forwarding to the client). Then let the session go
 	// quiet, so the wipe below lands after everything it printed is in the log.
 	g.E(c.Write(proto.MsgInput, []byte("echo LIVE-SECRET\n")))
@@ -254,7 +254,7 @@ func TestClearHistory(t *testing.T) {
 	settle(nc, c)
 
 	// A separate (non-attaching) connection requests the clear, then blocks until
-	// the daemon closes it — the signal that the wipe finished.
+	// the worker closes it — the signal that the wipe finished.
 	ctl, derr := proto.Dial(proto.SockAddr(p, sess.ID))
 	g.E(derr)
 
@@ -265,7 +265,7 @@ func TestClearHistory(t *testing.T) {
 
 	_ = ctl.SetReadDeadline(time.Now().Add(readTimeout))
 	_, _, rerr := cc.Read()
-	g.Is(rerr, io.EOF) // not a timeout: the daemon closed after clearing
+	g.Is(rerr, io.EOF) // not a timeout: the worker closed after clearing
 
 	// The log file on disk holds neither the seeded nor the live secret.
 	data, ferr := os.ReadFile(p.LogFile(sess.ID))
@@ -306,13 +306,13 @@ func TestClearHistory(t *testing.T) {
 }
 
 // replayQuiet is how long readReplay waits for another frame before calling the
-// replay finished. The daemon sends the window as one frame right after the
+// replay finished. The worker sends the window as one frame right after the
 // attach and nothing marks its end, so the end of the replay is simply the point
 // where the stream goes quiet — a session sitting at a prompt sends nothing on
 // its own.
 const (
 	replayQuiet = 500 * time.Millisecond
-	// replayWait bounds a whole readReplay, so a daemon that never stops sending
+	// replayWait bounds a whole readReplay, so a worker that never stops sending
 	// fails the test instead of hanging it.
 	replayWait = readTimeout
 )
@@ -366,13 +366,13 @@ func settle(nc net.Conn, c *proto.Conn) {
 // An attach replays the session's last window of output; a resume-style attach
 // (Replay off) replays nothing at all, since the screen it left is still up.
 func TestAttachReplaysWindow(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "window1")
 
 	// Seed recorded history so the replay is non-empty.
 	g.E(os.WriteFile(p.LogFile(sess.ID), []byte("SEEDED-HISTORY\n"), 0o600))
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -398,11 +398,11 @@ func TestAttachReplaysWindow(t *testing.T) {
 // A kill must end even a shell that traps SIGHUP and SIGTERM: closing the PTY
 // only delivers SIGHUP to the foreground process group, and shutdown deletes
 // the session's record — anything surviving the kill would live on as an orphan
-// nothing tracks. The daemon therefore SIGKILLs the shell's process group,
+// nothing tracks. The worker therefore SIGKILLs the shell's process group,
 // which also sweeps up children that inherited the ignored SIGHUP (here a
 // background sleep sharing the shell's group).
 func TestKillSessionStubbornShell(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 
 	// A "shell" that ignores the catchable termination signals, starts a child
 	// that inherits those dispositions, and reports both pids.
@@ -416,7 +416,7 @@ func TestKillSessionStubbornShell(t *testing.T) {
 	sess.Shell = script
 	g.E(st.SaveSession(sess))
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -438,7 +438,7 @@ func TestKillSessionStubbornShell(t *testing.T) {
 
 	g.E(d.Wait())
 
-	// Both must be dead — polled, since the daemon reaps the shell asynchronously.
+	// Both must be dead — polled, since the worker reaps the shell asynchronously.
 	for _, pid := range pids {
 		g.Desc("HUP/TERM-immune process %d must not outlive the kill", pid).
 			True(awaitGone(pid, 10*time.Second))
@@ -473,7 +473,7 @@ func awaitPIDs(g got.G, path string) []int {
 }
 
 // awaitGone reports whether pid stops existing before the timeout. Signal 0
-// probes existence; the pid lingers as a zombie until the daemon reaps it, so
+// probes existence; the pid lingers as a zombie until the worker reaps it, so
 // existence is polled rather than checked once.
 func awaitGone(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
@@ -534,7 +534,7 @@ func readSwitchTo(g got.G, nc net.Conn, c *proto.Conn, timeout time.Duration) pr
 // "payload too large", drop the connection, and bounce the attach back to the
 // menu — making a busy session impossible to enter.
 func TestAttachHugeLogReplaysOnlyTheWindow(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "bighist")
 
 	// Seed a log far larger than a single frame: many lines of old output, then the
@@ -547,7 +547,7 @@ func TestAttachHugeLogReplaysOnlyTheWindow(t *testing.T) {
 	seed := []byte(oldMarker + "\n" + strings.Repeat("filler\n", 2*proto.MaxPayload/7) + tailMarker + "\n")
 	g.E(os.WriteFile(p.LogFile(sess.ID), seed, 0o600))
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -566,14 +566,14 @@ func TestAttachHugeLogReplaysOnlyTheWindow(t *testing.T) {
 // incremental updates would paint garbage over the replayed history. The
 // replay must land the main-screen history first, then re-enter the alt
 // screen with the app's modes (hidden cursor, mouse reporting), and the
-// daemon must then make the app itself repaint — its screen content is
+// worker must then make the app itself repaint — its screen content is
 // deliberately not recorded — by delivering real size-change signals even
 // though the attach size is unchanged (the repaint nudge).
 func TestReattachRestoresFullScreenApp(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "altapp")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -663,10 +663,10 @@ func readStreamUntil(nc net.Conn, c *proto.Conn, want string) string {
 }
 
 func TestDetachThenReattach(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "persist1")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -693,10 +693,10 @@ func TestDetachThenReattach(t *testing.T) {
 // off. The screen itself, which /history pages after the log (MsgScreen),
 // shows only the final frame.
 func TestRedrawingProgramRecordsNothing(t *testing.T) {
-	g, st, p := setupDaemon(t)
+	g, st, p := setupWorker(t)
 	sess := makeSession(g, st, "redraw")
 
-	d, err := daemon.Start(p, sess)
+	d, err := worker.Start(p, sess)
 	g.E(err)
 
 	defer d.Close()
@@ -731,7 +731,7 @@ func TestRedrawingProgramRecordsNothing(t *testing.T) {
 	cc := proto.NewConn(ctl)
 	g.E(cc.Write(proto.MsgScreen, nil))
 
-	screen := readReplay(g, ctl, cc) // reads until the daemon closes the connection
+	screen := readReplay(g, ctl, cc) // reads until the worker closes the connection
 	g.Has(screen, "frame 299\nstatus\nprompt\nDONE-MARK\n")
 	g.False(strings.Contains(screen, "frame 298"))
 }

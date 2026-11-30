@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 import (
 	"bufio"
@@ -105,7 +105,7 @@ func (s *scrollback) record(hist []byte) {
 // through a second, non-append handle, then the file is truncated to it, and the
 // O_APPEND handle carries on writing at the new end. Replacing the file by
 // renaming a fresh copy over it would be atomic, but Windows refuses to rename
-// over a file that is open — and the daemon (and maybe a /history pager) always
+// over a file that is open — and the worker (and maybe a /history pager) always
 // has this one open. The copy only ever writes over bytes it has already read
 // (the destination trails the source), so a forward copy is safe.
 //

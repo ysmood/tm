@@ -99,7 +99,7 @@ func (s *Store) RenameSession(id, name string) error {
 	return s.SaveSession(sess)
 }
 
-// DeleteSession removes a session's own directory — its metadata, log and daemon
+// DeleteSession removes a session's own directory — its metadata, log and worker
 // log go with it — plus the transient files it owns outside that directory (its
 // socket and ready marker, which live under Sock). Missing files are ignored.
 func (s *Store) DeleteSession(id string) error {
@@ -434,7 +434,7 @@ func (s *Store) moveSessions(id string) error {
 func (s *Store) DiskUsage() int64 { return dirSize(s.paths.Home) }
 
 // SessionDiskUsage reports how many bytes one session's own directory holds: its
-// metadata, its history log and its daemon's log. A session whose directory is
+// metadata, its history log and its worker's log. A session whose directory is
 // gone holds nothing. Best-effort, like DiskUsage.
 func (s *Store) SessionDiskUsage(id string) int64 { return dirSize(s.paths.SessionDir(id)) }
 

@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 // csiParams is a CSI sequence's numeric parameters; a missing or empty one is 0.
 type csiParams []int

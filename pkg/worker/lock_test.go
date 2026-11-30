@@ -1,4 +1,4 @@
-package daemon
+package worker
 
 import (
 	"os"
@@ -9,11 +9,11 @@ import (
 )
 
 // The lock's three states, as a menu probing a session sees them: no file yet
-// (unknown), a running daemon holding it (held), and a daemon gone (free) —
+// (unknown), a running worker holding it (held), and a worker gone (free) —
 // closing the file is how any exit, clean or not, releases it.
 func TestLockStates(t *testing.T) {
 	g := got.T(t)
-	path := filepath.Join(t.TempDir(), "daemon.lock")
+	path := filepath.Join(t.TempDir(), "worker.lock")
 
 	g.Eq(ProbeLock(path), LockUnknown)
 
@@ -30,11 +30,11 @@ func TestLockStates(t *testing.T) {
 	g.E(err) // the file outlives its holder; only its lock state changes
 }
 
-// A second daemon for the same session is refused rather than running alongside
+// A second worker for the same session is refused rather than running alongside
 // the first.
 func TestLockRefusesSecondHolder(t *testing.T) {
 	g := got.T(t)
-	path := filepath.Join(t.TempDir(), "daemon.lock")
+	path := filepath.Join(t.TempDir(), "worker.lock")
 
 	f, err := holdLock(path)
 	g.E(err)

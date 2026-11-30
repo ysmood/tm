@@ -99,7 +99,7 @@ func TestMenuKeyResumeDoesNotReplay(t *testing.T) {
 	resumed := tm.since(mark)
 	tm.Desc("resume must not replay history (no reprint of the marker): %q", resumed).
 		False(strings.Contains(resumed, "RESUME-MARK-42"))
-	tm.Desc("resume must not trigger the daemon's soft-reset replay: %q", resumed).
+	tm.Desc("resume must not trigger the worker's soft-reset replay: %q", resumed).
 		False(strings.Contains(resumed, "\x1b[!p"))
 
 	tm.run("SECOND-MARK") // the session is still live after resuming
