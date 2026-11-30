@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/store"
 )
@@ -72,4 +73,41 @@ func TestPickerEmacsNavKeys(t *testing.T) {
 	g.Eq(m.pick.list.Index(), 1)
 	m = send(m, ctrl('p'))
 	g.Eq(m.pick.list.Index(), 0)
+}
+
+// Session rows show the directory the session started in after its name, the
+// home directory abbreviated to "~". A path too long for the row is cut from the
+// left, keeping its most specific end.
+func TestPickerSessionDir(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+
+	for name, cwd := range map[string]string{sessWeb: "/home/u/repos/web", sessAPI: "/srv/api", "root": "/home/u"} {
+		g.E(st.SaveSession(store.Session{ID: name, Name: name, Namespace: store.DefaultNamespace, Cwd: cwd}))
+	}
+
+	m := New(st, fakeCtrl{})
+	m.home = "/home/u"
+	m.showMenu()
+
+	row := func(m Model, name string) string {
+		return strings.TrimRight(ansi.Strip(rowOf(g, m.View().Content, name)), " │")
+	}
+
+	v := send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	g.Has(row(v, sessWeb), sessWeb+"  ~/repos/web")
+	g.Has(row(v, sessAPI), sessAPI+"  /srv/api")
+	g.Has(row(v, "root"), "root  ~")
+
+	// The session choosers show it too.
+	k := send(typeStr(v, "kill"), keyEnterMsg)
+	g.Has(row(k, sessWeb), sessWeb+"  ~/repos/web")
+
+	// Narrow: the path is cut from the left to the room the row has left.
+	n := send(m, tea.WindowSizeMsg{Width: minBoxWidth, Height: 24})
+	web := row(n, sessWeb)
+	g.Has(web, sessWeb+"  …")
+	g.Has(web, "/web")
+	g.True(!strings.Contains(web, "~/repos/web"))
+	g.Lte(ansi.StringWidth(web), minBoxWidth)
 }

@@ -11,6 +11,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -236,6 +238,10 @@ type Model struct {
 	// notice printed afterwards can name both sides of the change.
 	pendingName string
 
+	// home is the user's home directory, shown as "~" at the head of the session
+	// directories in the lists (see sessionDir); "" when it cannot be found.
+	home string
+
 	// width is the terminal width, used to size the bordered boxes and the picker
 	// content inside them (see setWidth, box).
 	width int
@@ -272,6 +278,7 @@ const (
 func New(st *store.Store, ctrl Controller) Model {
 	m := Model{st: st, ctrl: ctrl, ns: store.DefaultNamespace, input: newInput("> "), pick: newPicker()}
 	m.curSessionID, m.curSession = ctrl.CurrentSession()
+	m.home, _ = os.UserHomeDir()
 	m.setWidth(80) // a sane default until the first WindowSizeMsg
 	m.showMenu()
 
@@ -402,7 +409,9 @@ func (m *Model) menuItems() []pickerItem {
 			continue
 		}
 
-		items = append(items, pickerItem{label: m.sessionLabel(s), text: s.Name, payload: menuPayload{sess: s}})
+		items = append(items, pickerItem{
+			label: m.sessionLabel(s), text: s.Name, desc: m.sessionDir(s), payload: menuPayload{sess: s},
+		})
 	}
 
 	for _, c := range palette {
@@ -451,6 +460,24 @@ func (m *Model) sessionLabel(s store.Session) string {
 	return s.Name
 }
 
+// sessionDir is the directory a session's row shows after its name: where the
+// session was started, with the home directory abbreviated to "~".
+func (m *Model) sessionDir(s store.Session) string {
+	if m.home == "" {
+		return s.Cwd
+	}
+
+	if s.Cwd == m.home {
+		return "~"
+	}
+
+	if rest, ok := strings.CutPrefix(s.Cwd, m.home+string(filepath.Separator)); ok {
+		return filepath.Join("~", rest)
+	}
+
+	return s.Cwd
+}
+
 // showMenu returns to the main command/session list.
 func (m *Model) showMenu() {
 	m.mode = modePick
@@ -485,6 +512,7 @@ func (m *Model) showSessions(p pickPurpose) bool {
 		item := pickerItem{
 			label:   m.sessionLabel(s),
 			text:    s.Name,
+			desc:    m.sessionDir(s),
 			payload: sessPayload{id: s.ID, name: s.Name},
 		}
 		if s.ID == m.curSessionID {
@@ -1239,6 +1267,7 @@ type theme struct {
 	sel     lipgloss.Style
 	cmd     lipgloss.Style
 	key     lipgloss.Style
+	desc    lipgloss.Style
 	status  lipgloss.Style
 	session lipgloss.Style
 	item    lipgloss.Style
@@ -1253,7 +1282,11 @@ var styles = sync.OnceValue(func() theme {
 		cmd: lipgloss.NewStyle().Foreground(lipgloss.Color("245")),
 		// A dimmer grey than cmd for the shortcut hints, so a key like "Ctrl-\"
 		// recedes behind its command label (see pickerDelegate.Render).
-		key:     lipgloss.NewStyle().Foreground(lipgloss.Color("240")),
+		key: lipgloss.NewStyle().Foreground(lipgloss.Color("240")),
+		// The grey of a row's secondary text (a session's directory): lighter than
+		// key, since a path is read rather than glanced at, but well below the
+		// white of the name it follows.
+		desc:    lipgloss.NewStyle().Foreground(lipgloss.Color("245")),
 		status:  lipgloss.NewStyle().Foreground(lipgloss.Color("11")),
 		session: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10")),
 		item:    lipgloss.NewStyle().Foreground(lipgloss.Color("15")),

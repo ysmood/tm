@@ -8,19 +8,22 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // pickerItem is one selectable row. text overrides the fuzzy-match target (it
 // defaults to label). isCmd marks a /command action (rather than a
 // session or namespace name) so the delegate colors it apart. hint is an
 // optional shortcut label (e.g. "Ctrl-T") the delegate renders dimmed at the
-// row's right edge. payload carries whatever the caller needs when the row is
-// chosen.
+// row's right edge. desc is optional secondary text (a session's directory)
+// the delegate renders dimmed right after the label. payload carries whatever
+// the caller needs when the row is chosen.
 type pickerItem struct {
 	label string
 	text  string
 	isCmd bool
 	hint  string
+	desc  string
 	// hintFn, when set, recomputes hint from the current filter query on every
 	// refilter, so a row's shortcut hint can react to what is typed (see the
 	// /exit row in menuItems).
@@ -46,6 +49,13 @@ func (a listAdapter) FilterValue() string { return a.matchText() }
 // cursorGlyph marks the highlighted row. It and the trailing space are one cell
 // each, matching the two-space indent of unselected rows so labels stay aligned.
 const cursorGlyph = "●"
+
+// descGap separates a row's label from its desc, and minDesc is the fewest cells
+// a desc is worth truncating into — narrower than that it is dropped instead.
+const (
+	descGap = "  "
+	minDesc = 4
+)
 
 // pickerDelegate renders one row: the cursor glyph plus the label when selected,
 // an indented label otherwise — /command rows in the command color and
@@ -79,6 +89,26 @@ func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Ite
 		}
 
 		row = "  " + style.Render(a.label)
+	}
+
+	// The desc follows the label, dimmed like a secondary column on every row
+	// (selected or not), so the label stays what the eye lands on. It gets only
+	// the room left after the label and any hint, cut from the left so a long
+	// path keeps its most specific end ("…/crustdata/crustdata").
+	if a.desc != "" {
+		room := m.Width() - lipgloss.Width(row) - len(descGap)
+		if a.hint != "" {
+			room -= lipgloss.Width(a.hint) + 1
+		}
+
+		if room >= minDesc {
+			desc := a.desc
+			if over := lipgloss.Width(desc) - room; over > 0 {
+				desc = ansi.TruncateLeft(desc, over+1, "…")
+			}
+
+			row += descGap + th.desc.Render(desc)
+		}
 	}
 
 	// A shortcut hint sits flush against the row's right edge. On the focused row
