@@ -22,17 +22,17 @@ func TestMenuKeyEncodings(t *testing.T) {
 		return r.forwardInput([]byte(input)) && r.menu.Load()
 	}
 
-	g.True(pressed("\x1c"))            // legacy byte
-	g.True(pressed("\x1b[92;5u"))      // kitty / modifyOtherKeys CSI-u
-	g.True(pressed("\x1b[92;5:1u"))    // kitty with event types: press
-	g.True(pressed("\x1b[92;5:2u"))    // kitty with event types: repeat
-	g.True(pressed("\x1b[27;5;92~"))   // modifyOtherKeys=2 legacy form
-	g.True(pressed("ab\x1b[92;5ucd"))  // embedded mid-chunk
-	g.False(pressed("plain text"))     // no key
-	g.False(pressed("\x1b[92;5:3u"))   // a release is not a press
-	g.False(pressed("\x1b[92;6u"))     // Ctrl+Shift+\ is a different key
-	g.False(pressed("\x1b[92;5"))      // a truncated sequence is not the key
-	g.False(pressed("\x1b[27;5;92u"))  // wrong final for the legacy form
+	g.True(pressed("\x1c"))              // legacy byte
+	g.True(pressed("\x1b[92;5u"))        // kitty / modifyOtherKeys CSI-u
+	g.True(pressed("\x1b[92;5:1u"))      // kitty with event types: press
+	g.True(pressed("\x1b[92;5:2u"))      // kitty with event types: repeat
+	g.True(pressed("\x1b[27;5;92~"))     // modifyOtherKeys=2 legacy form
+	g.True(pressed("ab\x1b[92;5ucd"))    // embedded mid-chunk
+	g.False(pressed("plain text"))       // no key
+	g.False(pressed("\x1b[92;5:3u"))     // a release is not a press
+	g.False(pressed("\x1b[92;6u"))       // Ctrl+Shift+\ is a different key
+	g.False(pressed("\x1b[92;5"))        // a truncated sequence is not the key
+	g.False(pressed("\x1b[27;5;92u"))    // wrong final for the legacy form
 	g.False(pressed("echo \\x1b[92;5u")) // literal text, not the escape byte
 }
 

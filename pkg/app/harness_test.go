@@ -31,8 +31,8 @@ import (
 
 	gopty "github.com/aymanbagabas/go-pty"
 	"github.com/ysmood/got"
-	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/server"
 	"github.com/ysmood/tm/pkg/store"
 )
 

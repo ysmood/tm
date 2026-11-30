@@ -15,9 +15,9 @@ import (
 
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
-	"github.com/ysmood/tm/pkg/worker"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/worker"
 )
 
 func setupWorker(t *testing.T) (got.G, *store.Store, config.Paths) {

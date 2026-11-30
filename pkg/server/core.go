@@ -14,7 +14,7 @@ import (
 	"uuid"
 
 	"github.com/ysmood/tm/pkg/client"
-	"github.com/ysmood/tm/pkg/worker"
+	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/naming"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
@@ -267,7 +267,7 @@ func (c *Core) clearUnreachable(id string) error {
 // not-yet-recorded PID (<= 0, set only briefly while a session is spawning)
 // counts as live so a session mid-spawn is never reaped.
 //
-// The worker's lock decides the rest (see worker.ProbeLock): a worker takes it
+// The worker's lock decides the rest (see lock.Probe): a worker takes it
 // before its PID is recorded, so a recorded PID with a free lock means that
 // worker has exited, however alive the PID looks — after a reboot, or once PIDs
 // wrap, a dead session's PID can belong to an unrelated process, and trusting it
@@ -278,12 +278,12 @@ func (c *Core) sessionLive(s store.Session) bool {
 		return true
 	}
 
-	switch worker.ProbeLock(c.st.Paths().LockFile(s.ID)) {
-	case worker.LockHeld:
+	switch lock.Probe(c.st.Paths().LockFile(s.ID)) {
+	case lock.Held:
 		return true
-	case worker.LockFree:
+	case lock.Free:
 		return false
-	case worker.LockUnknown:
+	case lock.Unknown:
 	}
 
 	return processAlive(s.PID)

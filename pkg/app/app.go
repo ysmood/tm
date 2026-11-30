@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ysmood/tm/pkg/worker"
 	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/worker"
 )
 
 // RunWorker is the entrypoint for the hidden `tm __worker --id=<id>` subcommand.

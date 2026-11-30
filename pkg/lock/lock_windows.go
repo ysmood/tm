@@ -1,6 +1,6 @@
 //go:build windows
 
-package worker
+package lock
 
 import (
 	"errors"

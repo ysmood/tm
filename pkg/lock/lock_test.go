@@ -1,4 +1,4 @@
-package worker
+package lock
 
 import (
 	"os"
@@ -15,16 +15,16 @@ func TestLockStates(t *testing.T) {
 	g := got.T(t)
 	path := filepath.Join(t.TempDir(), "worker.lock")
 
-	g.Eq(ProbeLock(path), LockUnknown)
+	g.Eq(Probe(path), Unknown)
 
-	f, err := holdLock(path)
+	f, err := Hold(path)
 	g.E(err)
 
-	g.Eq(ProbeLock(path), LockHeld)
-	g.Eq(ProbeLock(path), LockHeld) // probing never takes a held lock away
+	g.Eq(Probe(path), Held)
+	g.Eq(Probe(path), Held) // probing never takes a held lock away
 
 	g.E(f.Close())
-	g.Eq(ProbeLock(path), LockFree)
+	g.Eq(Probe(path), Free)
 
 	_, err = os.Stat(path)
 	g.E(err) // the file outlives its holder; only its lock state changes
@@ -36,10 +36,10 @@ func TestLockRefusesSecondHolder(t *testing.T) {
 	g := got.T(t)
 	path := filepath.Join(t.TempDir(), "worker.lock")
 
-	f, err := holdLock(path)
+	f, err := Hold(path)
 	g.E(err)
 	g.Cleanup(func() { _ = f.Close() })
 
-	_, err = holdLock(path)
-	g.Is(err, errLockHeld)
+	_, err = Hold(path)
+	g.Is(err, ErrHeld)
 }

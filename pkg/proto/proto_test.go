@@ -38,8 +38,8 @@ func TestSwitchTargetRoundTrip(t *testing.T) {
 
 	check(proto.SwitchTarget{NS: "ns-1", ID: sid, Name: "my session"})
 	check(proto.SwitchTarget{ID: sid, Name: "my session"}) // no namespace
-	check(proto.SwitchTarget{ID: sid, Name: ""}) // no name
-	check(proto.SwitchTarget{ID: "", Name: "orphan"}) // no id
+	check(proto.SwitchTarget{ID: sid, Name: ""})           // no name
+	check(proto.SwitchTarget{ID: "", Name: "orphan"})      // no id
 }
 
 func TestDecodeShortPayloads(t *testing.T) {

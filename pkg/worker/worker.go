@@ -6,6 +6,7 @@ package worker
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/pty"
 	"github.com/ysmood/tm/pkg/store"
@@ -49,7 +51,7 @@ type Worker struct {
 	pty   *pty.PTY
 	sb    *scrollback
 	ln    net.Listener
-	lock  *os.File // held for the worker's lifetime; see holdLock
+	lock  *os.File // held for the worker's lifetime; see lock.Hold
 
 	mu     sync.Mutex
 	client *proto.Conn // currently attached client, or nil
@@ -86,15 +88,19 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 
 	// Taken before anything else, and before the caller records this process's
 	// PID: a session with a recorded PID and a free lock is then known dead (see
-	// ProbeLock), with no window where a live worker looks otherwise.
-	lock, err := holdLock(p.LockFile(sess.ID))
+	// lock.Probe), with no window where a live worker looks otherwise.
+	lk, err := lock.Hold(p.LockFile(sess.ID))
 	if err != nil {
+		if errors.Is(err, lock.ErrHeld) {
+			return nil, errors.New("another worker already runs this session")
+		}
+
 		return nil, err
 	}
 
 	sb, err := newScrollback(p.LogFile(sess.ID), defaultCols, defaultRows)
 	if err != nil {
-		_ = lock.Close()
+		_ = lk.Close()
 
 		return nil, err
 	}
@@ -107,7 +113,7 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	tp, err := pty.Start(shell, nil, sessionEnv(sess), sess.Cwd, defaultCols, defaultRows)
 	if err != nil {
 		_ = sb.Close()
-		_ = lock.Close()
+		_ = lk.Close()
 
 		return nil, err
 	}
@@ -116,7 +122,7 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	if err != nil {
 		_ = tp.Close()
 		_ = sb.Close()
-		_ = lock.Close()
+		_ = lk.Close()
 
 		return nil, err
 	}
@@ -127,7 +133,7 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 		pty:   tp,
 		sb:    sb,
 		ln:    ln,
-		lock:  lock,
+		lock:  lk,
 		cols:  defaultCols,
 		rows:  defaultRows,
 		done:  make(chan struct{}),

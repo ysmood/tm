@@ -121,7 +121,7 @@ func (p Paths) WorkerLogFile(id string) string {
 // LockFile is the file a session's worker holds an exclusive lock on for as long
 // as it runs. The OS drops the lock when the process dies however it dies, so a
 // free lock proves the worker is gone even when its recorded PID has since been
-// handed to an unrelated process (see worker.ProbeLock). It lives in the session's
+// handed to an unrelated process (see lock.Probe). It lives in the session's
 // own directory rather than next to the socket, so a /tmp cleaner can't take it.
 func (p Paths) LockFile(id string) string {
 	return filepath.Join(p.SessionDir(id), "worker.lock")
