@@ -9,3 +9,6 @@
 *.out
 *.test
 .got/
+
+# goreleaser output (`goreleaser release --snapshot`).
+dist/

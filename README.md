@@ -6,6 +6,19 @@ A light weight terminal multiplexer manager. It allows you to use each session j
 
 ## Installation
 
+Download a prebuilt binary for your machine (Linux or macOS, amd64 or arm64):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ysmood/tm/main/install.sh | sh
+```
+
+It installs `tm` into `/usr/local/bin` when that is writable, else `~/.local/bin`; set
+`TM_INSTALL_DIR` to put it elsewhere, or `TM_VERSION` (e.g. `v0.2.0`) to pin a release. The
+download is checked against the release's checksums. Windows builds, and every other release, are on
+the [releases page](https://github.com/ysmood/tm/releases).
+
+Or build it from source:
+
 ```bash
 go install github.com/ysmood/tm@latest
 ```

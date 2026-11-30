@@ -1,0 +1,50 @@
+# Release builds for tm. `git tag vX.Y.Z && git push --tags` runs this through
+# .github/workflows/release.yml; `goreleaser release --snapshot --clean` tries it
+# locally without publishing.
+version: 2
+
+project_name: tm
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: tm
+    main: .
+    binary: tm
+    # A static binary runs on any machine of its OS and arch, which is the point
+    # of shipping prebuilt ones.
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  # The names carry no version, so install.sh can always fetch the newest with
+  # GitHub's releases/latest/download/<name> redirect.
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^go mod tidy"
