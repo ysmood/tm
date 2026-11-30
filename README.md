@@ -25,7 +25,7 @@ go install github.com/ysmood/tm@latest
 
 ## Usage
 
-Its cli is by design without any arguments, so you can just type `tm` and hit enter.
+Its cli is by design without any arguments for daily use (only `tm server`, below, takes some), so you can just type `tm` and hit enter.
 
 ```bash
 tm
@@ -76,6 +76,41 @@ server crash nor an upgrade kills your shells:
 - `tm server --stop` stops the server, and only the server: the sessions keep running, an attached
   `tm` prints `[tm server stopped]` and leaves, and the next `tm` starts a server again.
 - `tm server` runs the server in the foreground, for a launchd or systemd unit.
+
+A reboot ends every session. The server comes back with the next `tm`; to have it — and with it
+the namespaces you share — come back on its own, run it at login. On macOS, save this as
+`~/Library/LaunchAgents/tm.server.plist` (with the path `which tm` prints) and run
+`launchctl load ~/Library/LaunchAgents/tm.server.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>tm.server</string>
+  <key>ProgramArguments</key><array><string>/usr/local/bin/tm</string><string>server</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict>
+</plist>
+```
+
+On Linux, save this as `~/.config/systemd/user/tm.service` and run
+`systemctl --user enable --now tm` (and `loginctl enable-linger` to start it before you log in):
+
+```ini
+[Unit]
+Description=tm server
+
+[Service]
+ExecStart=%h/.local/bin/tm server
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Both restart the server if it fails, and leave it stopped after `tm server --stop`.
 
 A session whose worker died (a crash, `kill -9`, a reboot) is removed as soon as the server
 notices. tm knows it is dead because its `worker.lock` is no longer locked — the OS drops the lock
@@ -284,11 +319,16 @@ sharing it first; dropping one connected from another machine only forgets it he
 The command is `/status`. You just type words like `status`, `st`, `/s`, etc. and hit enter.
 
 It shows an overview of tm as a whole: how many sessions are running (in total and in the current
-namespace), how many namespaces there are, how much disk tm's home directory takes, and where it
-keeps its files and sockets. Below that, each session in the current namespace is listed with its
-background process id, how long it has been up, and how much disk its directory takes — mostly its
-history log, so this is where to look before reaching for `/clear-history`. The session you are
-inside is marked `current`; in the `*` namespace every session is listed, with its namespace.
+namespace), how many namespaces there are, how much disk tm's home directory takes, where it
+keeps its files and sockets, and its server's process id and uptime. The namespaces you share are
+listed, with a warning when an address has gone stale (its relay region changed: share it again
+to pick a new one), and so are the ones you connected from other machines, with their round-trip
+time and whether the connection is direct or relayed. No address is ever shown here.
+
+Below that, each session in the current namespace is listed with its background process id, how
+long it has been up, and how much disk its directory takes — mostly its history log, so this is
+where to look before reaching for `/clear-history`. The session you are inside is marked
+`current`; in the `*` namespace every session is listed, with its namespace.
 
 Any key returns to the menu.
 

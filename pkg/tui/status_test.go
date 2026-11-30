@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ysmood/got"
+	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
 
@@ -169,4 +170,26 @@ func TestColumns(t *testing.T) {
 		"a       12345  current",
 		"longer      7",
 	})
+}
+
+// The status screen says how the server and the shared and remote namespaces
+// are doing.
+func TestStatusNamespaces(t *testing.T) {
+	g := got.T(t)
+
+	g.Eq(remoteSummary(proto.StatusNamespace{Host: devbox, RTT: 12 * time.Millisecond, Path: "direct"}),
+		"on devbox · 12ms round trip · direct")
+	g.Eq(remoteSummary(proto.StatusNamespace{Host: devbox, State: "offline"}), "on devbox · offline")
+
+	m := send(New(newAPI(statusStore(g, t))), wide)
+	m.stats.shared = []proto.StatusNamespace{{ID: nsWork, State: proto.StateStale}}
+	m.stats.remotes = []proto.StatusNamespace{{ID: nsFar, Host: devbox, Path: "relayed"}}
+	m.stats.serverPID = 4242
+	m.stats.serverStarted = time.Now().Add(-time.Hour)
+	m.mode = modeStatus
+
+	v := m.View().Content
+	g.Has(v, "pid 4242 · up 1h")
+	g.Has(v, "stale address")
+	g.Has(v, "on devbox · relayed")
 }

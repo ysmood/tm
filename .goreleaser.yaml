@@ -19,6 +19,11 @@ builds:
       - CGO_ENABLED=0
     flags:
       - -trimpath
+      # Leaves out the parts of tailscale.com that tailcat doesn't use, as
+      # tailcat's own releases do: about a sixth smaller. build-tags.txt is
+      # tailcat's list, copied from its module; refresh it when upgrading
+      # tailcat.
+      - -tags={{ readFile "build-tags.txt" | trim }}
     ldflags:
       - -s -w
     goos:

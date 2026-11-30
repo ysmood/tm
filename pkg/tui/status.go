@@ -29,6 +29,13 @@ type stats struct {
 	ns      string
 	nsLabel string
 	rows    []statRow
+
+	// serverPID and serverStarted describe the server; shared and remotes are
+	// the namespaces it shares and the remote ones it has connected.
+	serverPID     int
+	serverStarted time.Time
+	shared        []proto.StatusNamespace
+	remotes       []proto.StatusNamespace
 }
 
 // statRow is one session in the /status table.
@@ -58,6 +65,11 @@ func (m *Model) showStatus() {
 		sockets:    st.Sockets,
 		ns:         m.ns,
 		nsLabel:    m.nsLabel(m.ns),
+
+		serverPID:     st.ServerPID,
+		serverStarted: st.ServerStarted,
+		shared:        st.Shared,
+		remotes:       st.Remotes,
 	}
 
 	for _, r := range st.Rows {
@@ -97,7 +109,13 @@ func (m Model) viewStatus(now time.Time) string {
 		overview = append(overview, [2]string{"sockets", s.sockets})
 	}
 
+	if s.serverPID > 0 {
+		server := "pid " + strconv.Itoa(s.serverPID) + " · up " + uptime(s.serverStarted, now)
+		overview = append(overview, [2]string{"server", server})
+	}
+
 	writeSection(&b, "Overview", overview)
+	m.writeNamespaces(&b)
 
 	title := "Sessions in " + s.nsLabel
 	if s.ns == proto.AllNamespaces {
@@ -259,4 +277,57 @@ func uptime(created, now time.Time) string {
 	default:
 		return fmt.Sprintf("%dd %dh", d/day, d%day/time.Hour)
 	}
+}
+
+// writeNamespaces writes the /status sections for the namespaces this machine
+// shares and the remote ones it has connected, when there are any. Addresses
+// never show here; only /share-namespace shows one.
+func (m Model) writeNamespaces(b *strings.Builder) {
+	s := m.stats
+
+	if len(s.shared) > 0 {
+		rows := make([][2]string, 0, len(s.shared))
+
+		for _, n := range s.shared {
+			state := "shared"
+			if n.State == proto.StateStale {
+				state = "stale address: share it again to pick a new relay region"
+			} else if n.State != "" {
+				state = n.State
+			}
+
+			rows = append(rows, [2]string{m.nsLabel(n.ID), state})
+		}
+
+		writeSection(b, "Shared namespaces", rows)
+	}
+
+	if len(s.remotes) > 0 {
+		rows := make([][2]string, 0, len(s.remotes))
+
+		for _, n := range s.remotes {
+			rows = append(rows, [2]string{m.nsLabel(n.ID), remoteSummary(n)})
+		}
+
+		writeSection(b, "Remote namespaces", rows)
+	}
+}
+
+// remoteSummary is a remote namespace's /status line: where it lives, and how
+// it is reached or why it can't be.
+func remoteSummary(n proto.StatusNamespace) string {
+	parts := []string{"on " + n.Host}
+
+	switch {
+	case n.State != "":
+		parts = append(parts, n.State)
+	case n.RTT > 0:
+		parts = append(parts, n.RTT.Round(100*time.Microsecond).String()+" round trip")
+	}
+
+	if n.Path != "" {
+		parts = append(parts, n.Path)
+	}
+
+	return strings.Join(parts, " · ")
 }

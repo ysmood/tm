@@ -98,6 +98,24 @@ type Status struct {
 	// ServerPID and ServerStarted are the server process's id and start time.
 	ServerPID     int       `json:"serverPid,omitempty"`
 	ServerStarted time.Time `json:"serverStarted"`
+
+	// Shared and Remotes are the namespaces this server shares, and the remote
+	// ones it has connected — never with their addresses.
+	Shared  []StatusNamespace `json:"shared,omitempty"`
+	Remotes []StatusNamespace `json:"remotes,omitempty"`
+}
+
+// StatusNamespace is a shared or remote namespace in /status.
+type StatusNamespace struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state,omitempty"`
+	// Host, RTT and Path are a connected remote namespace's machine, the round
+	// trip to it through the relay, and whether traffic goes "direct" or is
+	// "relayed".
+	Host string        `json:"host,omitempty"`
+	RTT  time.Duration `json:"rtt,omitempty"`
+	Path string        `json:"path,omitempty"`
 }
 
 // StatusRow is one session in the /status table.

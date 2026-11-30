@@ -30,6 +30,9 @@ const (
 	// nsDefault is the id (and name) of the default namespace every test store
 	// starts with (see newStore).
 	nsDefault = "default"
+	// nsFar is a remote namespace, on host devbox.
+	nsFar  = "far"
+	devbox = "devbox"
 )
 
 // fakeAPI is the API a test menu talks to: the real server core over the test's
@@ -64,7 +67,7 @@ func (fakeAPI) RotateNamespace(string) (string, error) { return "a-new-address",
 func (fakeAPI) UnshareNamespace(string) error          { return nil }
 
 func (fakeAPI) Connect(string) (proto.Namespace, error) {
-	return proto.Namespace{ID: "far", Name: "far", Remote: &proto.Remote{Host: "devbox"}}, nil
+	return proto.Namespace{ID: nsFar, Name: nsFar, Remote: &proto.Remote{Host: devbox}}, nil
 }
 
 func (fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
@@ -1068,9 +1071,9 @@ func TestModelConnect(t *testing.T) {
 
 	m = send(typeStr(m, "addr"), keyEnterMsg)
 	g.Eq(m.mode, modePick)
-	g.Eq(m.ns, "far")
+	g.Eq(m.ns, nsFar)
 	g.Has(m.status, "connected to")
-	g.Has(m.status, "devbox")
+	g.Has(m.status, devbox)
 }
 
 // WithNamespace (backing the TM_NAMESPACE env var) opens the menu filtered to the

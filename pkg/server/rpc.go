@@ -96,14 +96,7 @@ func (s *Server) handle(c *proto.Conn, req proto.Request, scope string) (any, er
 	case proto.OpServerStop:
 		return nil, errStop
 	case proto.OpStatus:
-		st, err := s.core.Status(a.NS)
-		st.ServerPID, st.ServerStarted = os.Getpid(), s.started
-
-		if scope != "" {
-			st.Home, st.Sockets = "", "" // this machine's business
-		}
-
-		return st, err
+		return s.status(a.NS, scope)
 	case proto.OpNamespacesList:
 		return s.namespaces(scope)
 	}

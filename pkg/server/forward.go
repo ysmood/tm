@@ -16,7 +16,7 @@ func forwardTarget(op string, a proto.Args) string {
 			return a.Create.NS
 		}
 	case proto.OpSessionsList, proto.OpSessionsGet, proto.OpSessionsPropose, proto.OpSessionsRename,
-		proto.OpSessionsKill, proto.OpSessionsClear, proto.OpStatus:
+		proto.OpSessionsKill, proto.OpSessionsClear:
 		return a.NS
 	}
 
@@ -66,8 +66,6 @@ func (s *Server) forward(op string, a proto.Args) (res any, ok bool, err error) 
 		_, err = timed(func() (any, error) { return nil, c.KillSession(a.NS, a.ID) })
 	case proto.OpSessionsClear:
 		_, err = timed(func() (any, error) { return nil, c.ClearHistory(a.NS, a.ID) })
-	case proto.OpStatus:
-		res, err = timed(func() (proto.Status, error) { return c.Status(a.NS) })
 	}
 
 	return res, true, err
