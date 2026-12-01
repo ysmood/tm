@@ -297,6 +297,20 @@ func TestDefaultNamespaceRace(t *testing.T) {
 	g.Eq(def.ID, "a")
 }
 
+// The namespace the menu was last switched to is remembered until the next
+// switch; a home where none was has none.
+func TestLastNamespace(t *testing.T) {
+	g, st := setup(t)
+
+	g.Eq(st.LastNamespace(), "")
+
+	g.E(st.SaveLastNamespace(nsWork))
+	g.Eq(st.LastNamespace(), nsWork)
+
+	g.E(st.SaveLastNamespace(store.AllNamespaces))
+	g.Eq(st.LastNamespace(), store.AllNamespaces)
+}
+
 func TestPrune(t *testing.T) {
 	g, st := setup(t)
 	g.E(st.SaveSession(sess("live", "live", nsDef, 1)))

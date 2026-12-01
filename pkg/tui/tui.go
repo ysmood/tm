@@ -261,6 +261,9 @@ type Model struct {
 	// ns is the id of the namespace the menu is filtered to, or
 	// proto.AllNamespaces for every session.
 	ns string
+	// saveNS remembers the namespace the user switches to, so the next tm opens
+	// in it (see WithSaveNamespace); nil remembers nothing.
+	saveNS func(ns string)
 	// nsList is every namespace, and nsNames maps each one's id to the label it
 	// is shown with (see client.DisplayNames). Both are refreshed whenever the
 	// lists are rebuilt.
@@ -921,14 +924,44 @@ func (m Model) WithStatus(s string) Model {
 	return m
 }
 
-// WithNamespace opens the menu filtered to ns instead of the default namespace,
-// backing the TM_NAMESPACE env var. New sessions created from the menu then land
-// in ns (see targetNamespace).
+// WithNamespace opens the menu filtered to ns instead of the default namespace:
+// the one TM_NAMESPACE names, the one the menu was last switched to, or the one
+// a menu this tm showed before ended in. New sessions created from the menu then
+// land in ns (see targetNamespace). A namespace that is gone — dropped meanwhile
+// — leaves the menu in the default one.
 func (m Model) WithNamespace(ns string) Model {
+	if _, ok := m.nsByID(ns); !ok && ns != proto.AllNamespaces {
+		return m
+	}
+
 	m.ns = ns
 	m.showMenu() // rebuild the list so it shows ns's sessions
 
 	return m
+}
+
+// WithSaveNamespace gives the menu what remembers the namespace the user
+// switches to — by picking or creating one, connecting to one, or dropping the
+// one the menu is in — so the next tm opens in it.
+func (m Model) WithSaveNamespace(save func(ns string)) Model {
+	m.saveNS = save
+
+	return m
+}
+
+// Namespace is the namespace the menu ended in: its id, or proto.AllNamespaces.
+// app.Run reopens the next menu in it, so returning from a session keeps the
+// namespace on screen.
+func (m Model) Namespace() string { return m.ns }
+
+// useNamespace switches the menu to namespace ns at the user's request, and
+// remembers it for the next tm.
+func (m *Model) useNamespace(ns string) {
+	m.ns = ns
+
+	if m.saveNS != nil {
+		m.saveNS(ns)
+	}
 }
 
 // WithOrigin records where the client running the menu was started, which is
@@ -1079,7 +1112,7 @@ func (m Model) selectNamespace(payload any) (tea.Model, tea.Cmd) {
 	case newNamespacePayload:
 		return m.createNamespace(pl.name)
 	case nsPayload:
-		m.ns = pl.id
+		m.useNamespace(pl.id)
 		m.status = "namespace: " + pl.label
 		m.showMenu()
 	}
@@ -1257,7 +1290,7 @@ func (m Model) createNamespace(name string) (tea.Model, tea.Cmd) {
 	if ns, err := m.api.CreateNamespace(name); err != nil {
 		m.status = err.Error()
 	} else {
-		m.ns = ns.ID
+		m.useNamespace(ns.ID)
 		m.status = "namespace: " + ns.Name
 	}
 
@@ -1271,7 +1304,7 @@ func (m Model) dropNamespace(p nsPayload) (tea.Model, tea.Cmd) {
 		m.status = err.Error()
 	} else {
 		if m.ns == p.id {
-			m.ns = m.defaultNamespace()
+			m.useNamespace(m.defaultNamespace())
 		}
 
 		m.status = "dropped namespace: " + p.label
@@ -1460,7 +1493,7 @@ func (m Model) onConnectDone(msg connectDone) (tea.Model, tea.Cmd) {
 	}
 
 	if m.mode == modeInput && m.inputPurpose == inputConnect {
-		m.ns = msg.ns.ID
+		m.useNamespace(msg.ns.ID)
 		m.showMenu()
 	} else {
 		m.namespaces()

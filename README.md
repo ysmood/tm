@@ -66,6 +66,7 @@ override with the `TM_HOME` environment variable), one directory per session:
 ```
 ~/.tm/server.lock                          # held by the running server
 ~/.tm/server.log                           # the server's own diagnostics
+~/.tm/last-namespace                       # the namespace tm opens in, the one last switched to
 ~/.tm/namespaces/<namespace_id>/meta.json  # the namespace's name
 ~/.tm/sessions/<session_id>/meta.json      # name, namespace id, shell, cwd, pid
 ~/.tm/sessions/<session_id>/std.log        # the session's history: every line that scrolled off its screen
@@ -268,10 +269,13 @@ Leaving tm prints how many sessions it left running in the background, e.g.
 The command is `/use-namespace`. You just type words like `namespace`, `un`, `/u`, etc. and hit enter.
 `Ctrl-G` runs it straight from the menu.
 
-A namespace is a way to group sessions together. When you enter tm, it uses the default namespace,
-which is named after your machine (its hostname, e.g. `laptop`), and you only see sessions under your
-current namespace. Pick a namespace from the list to switch to it, or type a name that doesn't exist yet
-and choose `/new-namespace <name>` to create it and switch to it in one step.
+A namespace is a way to group sessions together. The first time you enter tm, it uses the default
+namespace, which is named after your machine (its hostname, e.g. `laptop`), and you only see sessions
+under your current namespace. Pick a namespace from the list to switch to it, or type a name that
+doesn't exist yet and choose `/new-namespace <name>` to create it and switch to it in one step.
+
+tm stays in the namespace you switched to: coming back from a session keeps the namespace you were
+in, and the next time you enter tm it opens there again.
 
 If you want to see all sessions, you can switch to the `*` namespace.
 
@@ -280,7 +284,7 @@ your namespaces; should two namespaces on screen ever share one, each is shown w
 e.g. `work (devbox)`.
 
 Set the `TM_NAMESPACE` environment variable to choose the namespace tm opens in
-(instead of the default one); new sessions you create then land in it. It takes a namespace's name
+(instead of the one you last switched to); new sessions you create then land in it. It takes a namespace's name
 or the first few characters of its id. For example, `TM_NAMESPACE=work tm` starts in the `work`
 namespace, creating it if there is none; a value that matches more than one namespace is refused
 with the candidates listed.

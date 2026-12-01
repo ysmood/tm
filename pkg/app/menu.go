@@ -13,6 +13,7 @@ import (
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/store"
 	"github.com/ysmood/tm/pkg/tui"
 )
 
@@ -112,26 +113,32 @@ func pickTarget(
 // erased before the relay's output or a history replay takes over), so the menu
 // never runs the relay itself.
 //
+// Each menu reopens in the namespace the one before it ended in, so returning
+// from a session — detaching, its shell exiting — keeps the namespace on
+// screen. The first opens where startNamespace says.
+//
 // It does no terminal reset on the way out: the menu renders inline (never the
 // alternate screen), so Bubble Tea's teardown leaves the terminal — and its
 // scrollback — sane, and the relay resets the terminal itself whenever it hands
 // it back.
 func runMenu(api client.API) error {
-	var (
-		status string
-		cur    menuState // the session the relay is (or just was) on; empty at the top level
-	)
+	var cur menuState // the session the relay is (or just was) on; empty at the top level
+
+	ns, status := startNamespace(api)
 
 	for {
 		// Keep the inline picker from swallowing the shell's prompt (see promptGuard).
 		guard := openMenuOverSession(cur.curID)
 
-		res, notices, err := showMenu(api, status, cur)
+		menu, err := showMenu(api, status, ns, cur)
 		if err != nil {
 			return err
 		}
 
-		guard.restorePrompt(notices)
+		res := menu.Result()
+		ns = menu.Namespace()
+
+		guard.restorePrompt(menu.Notices())
 
 		status = ""
 
@@ -503,10 +510,16 @@ func (g promptGuard) restorePrompt(notices []string) {
 func runInSession(api client.API) error {
 	cur := currentSession(api)
 
-	res, _, err := showMenu(api, "", cur)
+	// The worker sets TM_NAMESPACE to the session's namespace, which the menu
+	// is framed in anyway; it matters only when the session is gone.
+	ns, status := startNamespace(api)
+
+	menu, err := showMenu(api, status, ns, cur)
 	if err != nil {
 		return err
 	}
+
+	res := menu.Result()
 
 	if res.Action == tui.ActionSwitch {
 		// Hand the relay to the target. Non-fatal — if the current session's worker
@@ -562,24 +575,23 @@ func currentSession(api client.API) menuState {
 	return cur
 }
 
-// showMenu prunes dead sessions, runs the interactive menu once, and returns what
-// the user chose plus the notices the menu printed above its picker (renames,
-// kills, cleared histories),
-// which runMenu repositions when the menu sat over a session (see promptGuard).
-// A non-empty curID frames the menu as running inside that session even though
-// this process has no $TM_SESSION — runMenu uses it to reopen the menu as
-// in-session after Ctrl-\.
-func showMenu(api client.API, status string, cur menuState) (tui.Result, []string, error) {
+// showMenu prunes dead sessions, runs the interactive menu once in namespace ns
+// ("" for the default), and returns the menu as it ended: what the user chose,
+// the namespace it ended in, and the notices it printed above its picker
+// (renames, kills, cleared histories), which runMenu repositions when the menu
+// sat over a session (see promptGuard). A non-empty curID frames the menu as
+// running inside that session — and in its namespace — even though this process
+// has no $TM_SESSION: runMenu uses it to reopen the menu as in-session after
+// Ctrl-\.
+func showMenu(api client.API, status, ns string, cur menuState) (tui.Model, error) {
 	_, _ = api.Reap()
 
-	m := tui.New(api).WithOrigin(origin()).WithUpgrader(newUpgrader())
+	m := tui.New(api).WithOrigin(origin()).WithUpgrader(newUpgrader()).WithSaveNamespace(saveNamespace)
 	if svc, err := newService(); err == nil {
 		m = m.WithService(svc)
 	}
 
-	if ns, nsErr := resolveNamespace(api, os.Getenv(config.EnvNamespace)); nsErr != nil {
-		status = nsErr.Error()
-	} else if ns != "" {
+	if ns != "" {
 		m = m.WithNamespace(ns)
 	}
 
@@ -593,15 +605,49 @@ func showMenu(api client.API, status string, cur menuState) (tui.Result, []strin
 
 	final, err := tea.NewProgram(m).Run()
 	if err != nil {
-		return tui.Result{}, nil, err
+		return tui.Model{}, err
 	}
 
-	model, ok := final.(tui.Model)
-	if !ok {
-		return tui.Result{}, nil, nil
+	model, _ := final.(tui.Model)
+
+	return model, nil
+}
+
+// startNamespace is the namespace tm opens in: the one TM_NAMESPACE names when
+// it is set (see resolveNamespace), else the one the menu was last switched to,
+// else "" for the default. A TM_NAMESPACE that names none opens the default
+// namespace, with why as the menu's status.
+func startNamespace(api client.API) (ns, status string) {
+	if val := os.Getenv(config.EnvNamespace); strings.TrimSpace(val) != "" {
+		ns, err := resolveNamespace(api, val)
+		if err != nil {
+			return "", err.Error()
+		}
+
+		return ns, ""
 	}
 
-	return model.Result(), model.Notices(), nil
+	return lastNamespace(), ""
+}
+
+// lastNamespace is the namespace the menu was last switched to (see
+// saveNamespace), or "" when it never was.
+func lastNamespace() string {
+	p, err := config.New()
+	if err != nil {
+		return ""
+	}
+
+	return store.New(p).LastNamespace()
+}
+
+// saveNamespace remembers ns as the namespace the menu was last switched to,
+// so the next tm opens in it. Best effort: failing, the next tm opens in the
+// default namespace.
+func saveNamespace(ns string) {
+	if p, err := config.New(); err == nil {
+		_ = store.New(p).SaveLastNamespace(ns)
+	}
 }
 
 // resolveNamespace turns the value of config.EnvNamespace into the id of the

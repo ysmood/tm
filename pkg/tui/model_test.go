@@ -982,13 +982,16 @@ func TestModelCreateNamespace(t *testing.T) {
 	g.Eq(ns.Name, nsWork)
 }
 
-// Typing "un" then choosing a namespace switches the active filter to it.
+// Typing "un" then choosing a namespace switches the active filter to it, and
+// remembers it for the next tm.
 func TestModelUseNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
 	seedNamespace(g, st, nsWork)
 
-	m := New(newAPI(st))
+	var saved []string
+
+	m := New(newAPI(st)).WithSaveNamespace(func(ns string) { saved = append(saved, ns) })
 
 	m = typeStr(m, "un")
 	m = send(m, keyEnterMsg) // select /use-namespace -> namespace picker
@@ -1000,6 +1003,18 @@ func TestModelUseNamespace(t *testing.T) {
 	m = send(m, keyDownMsg)
 	m = send(m, keyEnterMsg)
 	g.Eq(m.ns, nsWork)
+	g.Eq(m.Namespace(), nsWork)
+	g.Eq(saved, []string{nsWork})
+}
+
+// A menu opened in a namespace that is gone — dropped since it was remembered
+// — opens in the default one instead; "*" is no namespace, but is always there.
+func TestModelWithNamespaceGone(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+
+	g.Eq(New(newAPI(st)).WithNamespace("gone").Namespace(), nsDefault)
+	g.Eq(New(newAPI(st)).WithNamespace(proto.AllNamespaces).Namespace(), proto.AllNamespaces)
 }
 
 // Dropping a namespace reassigns its sessions to default and resets the view.
@@ -1009,7 +1024,9 @@ func TestModelDropNamespace(t *testing.T) {
 	seedNamespace(g, st, nsWork)
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: "s1", Namespace: nsWork}))
 
-	m := New(newAPI(st))
+	var saved []string
+
+	m := New(newAPI(st)).WithSaveNamespace(func(ns string) { saved = append(saved, ns) })
 	m.ns = nsWork
 
 	m = typeStr(m, "dn")
@@ -1020,6 +1037,7 @@ func TestModelDropNamespace(t *testing.T) {
 	// Choices exclude default; "work" is the only one.
 	m = send(m, keyEnterMsg)
 	g.Eq(m.ns, nsDefault)
+	g.Eq(saved, []string{nsDefault}) // the next tm opens in default, not in work
 
 	s1, err := st.GetSession("s1")
 	g.E(err)
@@ -1180,8 +1198,9 @@ func TestModelCtrlVPastesClipboard(t *testing.T) {
 	g.Eq(m.status, "can't read the clipboard: no xclip")
 }
 
-// WithNamespace (backing the TM_NAMESPACE env var) opens the menu filtered to the
-// given namespace: only its sessions are listed, not the default's.
+// WithNamespace (backing TM_NAMESPACE and the remembered namespace) opens the
+// menu filtered to the given namespace: only its sessions are listed, not the
+// default's.
 func TestModelWithNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)

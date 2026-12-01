@@ -17,8 +17,8 @@ const EnvHome = "TM_HOME"
 const EnvSession = "TM_SESSION"
 
 // EnvNamespace sets the namespace tm opens in. When set, the menu starts filtered
-// to this namespace and new sessions land in it, instead of the default; unset or
-// empty falls back to the default namespace.
+// to this namespace and new sessions land in it; unset or empty falls back to the
+// namespace the menu was last switched to (see LastNamespaceFile), or the default.
 const EnvNamespace = "TM_NAMESPACE"
 
 // EnvDERPMapURL points tm at another relay list for tailcat — say, one naming
@@ -66,6 +66,10 @@ func (p Paths) Sessions() string { return filepath.Join(p.Home, "sessions") }
 
 // Namespaces is the directory holding one directory per namespace.
 func (p Paths) Namespaces() string { return filepath.Join(p.Home, "namespaces") }
+
+// LastNamespaceFile holds the id of the namespace the menu was last switched to
+// (or "*"), so the next tm opens in it.
+func (p Paths) LastNamespaceFile() string { return filepath.Join(p.Home, "last-namespace") }
 
 // NamespaceDir is a namespace's own directory, named by its id.
 func (p Paths) NamespaceDir(id string) string { return filepath.Join(p.Namespaces(), id) }

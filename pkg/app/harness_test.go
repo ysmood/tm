@@ -89,6 +89,7 @@ const (
 	keyMenu  = "\x1c" // Ctrl-\ : open the menu from a session, or leave from the top level
 	keyEsc   = "\x1b" // esc: resume the session, or leave tm from the top-level menu
 	keyCtrlC = "\x03" // Ctrl-C: quit
+	keyCtrlG = "\x07" // Ctrl-G: /use-namespace
 	keyEnter = "\r"
 )
 

@@ -56,7 +56,7 @@ func (s *Store) SaveSession(sess Session) error {
 		return err
 	}
 
-	return atomicWrite(s.paths.SessionFile(sess.ID), data, 0o600)
+	return atomicWrite(s.paths.SessionFile(sess.ID), data)
 }
 
 // GetSession reads one session by id.
@@ -183,7 +183,7 @@ func (s *Store) SaveNamespace(ns Namespace) error {
 		return err
 	}
 
-	return atomicWrite(s.paths.NamespaceFile(ns.ID), data, 0o600)
+	return atomicWrite(s.paths.NamespaceFile(ns.ID), data)
 }
 
 // GetNamespace reads one namespace by id.
@@ -407,7 +407,7 @@ func (s *Store) DeleteNamespace(id string) error {
 // SaveSecret atomically writes a namespace's secret file (see
 // config.Paths.TailcatFile), readable only by the user.
 func (s *Store) SaveSecret(id string, data []byte) error {
-	return atomicWrite(s.paths.TailcatFile(id), data, 0o600)
+	return atomicWrite(s.paths.TailcatFile(id), data)
 }
 
 // Secret reads a namespace's secret file, or returns nil when it has none.
@@ -429,6 +429,21 @@ func (s *Store) DeleteSecret(id string) error {
 	}
 
 	return err
+}
+
+// LastNamespace is the namespace the menu was last switched to — an id, or
+// AllNamespaces — or "" when it never was. The namespace may have been dropped
+// since; the caller checks.
+func (s *Store) LastNamespace() string {
+	data, _ := os.ReadFile(s.paths.LastNamespaceFile())
+
+	return strings.TrimSpace(string(data))
+}
+
+// SaveLastNamespace remembers ns as the namespace the menu was last switched
+// to, for LastNamespace.
+func (s *Store) SaveLastNamespace(ns string) error {
+	return atomicWrite(s.paths.LastNamespaceFile(), []byte(ns))
 }
 
 // LastCwd is the working directory of the most recently created session in
@@ -536,8 +551,9 @@ func readSession(path string) (Session, error) {
 }
 
 // atomicWrite writes data to path via a temp file in the same directory followed
-// by an atomic rename, so readers never observe a partial file.
-func atomicWrite(path string, data []byte, perm os.FileMode) error {
+// by an atomic rename, so readers never observe a partial file. The file is
+// readable only by the user, like everything in the home.
+func atomicWrite(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -568,7 +584,7 @@ func atomicWrite(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 
-	if err := os.Chmod(tmp, perm); err != nil {
+	if err := os.Chmod(tmp, 0o600); err != nil {
 		return err
 	}
 
