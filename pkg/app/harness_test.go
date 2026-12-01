@@ -473,11 +473,27 @@ func (tm *term) mustFrom(mark int, want string) {
 }
 
 // mustFromRemote is mustFrom for output that waits on tailcat (see
-// remoteTimeout).
+// remoteTimeout). Failing, it says whether tm still runs and still draws: a
+// key typed then must change the screen.
 func (tm *term) mustFromRemote(mark int, want string) {
 	tm.Helper()
-	tm.Desc("never saw a fresh %q; output since the mark: %q", want, tm.since(mark)).
-		True(waitFor(tm.out, mark, want, remoteTimeout))
+
+	if waitFor(tm.out, mark, want, remoteTimeout) {
+		return
+	}
+
+	all := tm.out.String()
+	tail := all[max(0, len(all)-2000):]
+
+	alive := tm.cmd.Process.Signal(syscall.Signal(0)) == nil
+
+	probe := tm.mark()
+	tm.write("x")
+	time.Sleep(2 * time.Second)
+
+	tm.Desc("never saw a fresh %q; output since the mark (%d of %d bytes): %q\n"+
+		"tm alive: %v; drew after a key: %q\nlast output: %q",
+		want, len(all)-mark, len(all), tm.since(mark), alive, tm.since(probe), tail).Fail()
 }
 
 // run types a command into the attached session's shell and waits for the
