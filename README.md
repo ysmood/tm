@@ -25,7 +25,7 @@ go install github.com/ysmood/tm@latest
 
 ## Usage
 
-Its cli is by design without any arguments for daily use (only `tm server`, below, takes some), so you can just type `tm` and hit enter.
+Its cli is by design without any arguments for daily use (only `tm server` and `tm service`, below, take some), so you can just type `tm` and hit enter.
 
 ```bash
 tm
@@ -75,42 +75,40 @@ server crash nor an upgrade kills your shells:
   The new server takes the running sessions over.
 - `tm server --stop` stops the server, and only the server: the sessions keep running, an attached
   `tm` prints `[tm server stopped]` and leaves, and the next `tm` starts a server again.
-- `tm server` runs the server in the foreground, for a launchd or systemd unit.
+- `tm server` runs the server in the foreground, and `tm server --detach` starts it in the
+  background, unless it is running, and returns once it answers.
 
 A reboot ends every session. The server comes back with the next `tm`; to have it — and with it
-the namespaces you share — come back on its own, run it at login. On macOS, save this as
-`~/Library/LaunchAgents/tm.server.plist` (with the path `which tm` prints) and run
-`launchctl load ~/Library/LaunchAgents/tm.server.plist`:
+the namespaces you share — come back on its own, have it start at login:
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>tm.server</string>
-  <key>ProgramArguments</key><array><string>/usr/local/bin/tm</string><string>server</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-</dict>
-</plist>
+```bash
+tm service install    # set it up, and start the server
+tm service            # is it installed, and is the server running?
+tm service uninstall  # stop starting it at login
 ```
 
-On Linux, save this as `~/.config/systemd/user/tm.service` and run
-`systemctl --user enable --now tm` (and `loginctl enable-linger` to start it before you log in):
+It uses what the system has for that:
 
-```ini
-[Unit]
-Description=tm server
+| OS      | Service manager | What `tm service install` adds                                      |
+| ------- | --------------- | ------------------------------------------------------------------- |
+| macOS   | launchd         | the agent `~/Library/LaunchAgents/io.github.ysmood.tm.plist`        |
+| Linux   | systemd         | the user unit `~/.config/systemd/user/tm.service`                   |
+| Windows | the registry    | the value `tm` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 
-[Service]
-ExecStart=%h/.local/bin/tm server
-Restart=on-failure
-
-[Install]
-WantedBy=default.target
-```
-
-Both restart the server if it fails, and leave it stopped after `tm server --stop`.
+- The service runs the `tm` you installed it with, and keeps the `PATH`, shell and locale of the
+  shell you installed it from: a session created from another machine starts with them. Run
+  `tm service install` again after moving tm, or to pick up changes; `tm service` says when it is
+  out of date.
+- A service is per `TM_HOME`: another home's is named `tm-<hash>` instead of `tm`.
+- On Linux, a user's systemd runs from login to logout. To start the server at boot, before you
+  log in, and keep it after you log out, run `loginctl enable-linger`.
+- The service only starts the server; the server is the same as one `tm` started. On macOS and
+  Linux, stopping the service (`systemctl --user stop tm`, uninstalling it) ends the server the way
+  a crash does, so the sessions keep running and a new server takes over. `tm server --stop` stops
+  it for good.
+- On Windows the entry runs `tm server --detach`, so a console window flashes at login.
+- If a server `tm` started is already running when you install the service, it keeps serving; the
+  service starts the next one.
 
 A session whose worker died (a crash, `kill -9`, a reboot) is removed as soon as the server
 notices. tm knows it is dead because its `worker.lock` is no longer locked — the OS drops the lock

@@ -1,7 +1,8 @@
 // Command tm is a lightweight terminal multiplexer manager. Running it with no
 // arguments opens the interactive menu, starting tm's server in the background
 // when it isn't running. `tm server` runs that server in the foreground, and
-// `tm server --stop` stops it; the hidden __worker subcommand runs one session.
+// `tm server --stop` stops it; `tm service install` has it start at login. The
+// hidden __worker subcommand runs one session.
 package main
 
 import (
@@ -18,9 +19,14 @@ func main() {
 		case "server":
 			fs := flag.NewFlagSet("server", flag.ExitOnError)
 			stop := fs.Bool("stop", false, "stop the running server; sessions keep running")
+			detach := fs.Bool("detach", false, "start the server in the background, unless it is running")
 			_ = fs.Parse(os.Args[2:])
 
-			exit(app.RunServer(*stop), "server")
+			exit(app.RunServer(*stop, *detach), "server")
+
+			return
+		case "service":
+			exit(runService(os.Args[2:]), "service")
 
 			return
 		case "__worker":
@@ -31,6 +37,30 @@ func main() {
 	}
 
 	exit(app.Run(), "")
+}
+
+// runService parses `tm service [install|uninstall|status]`.
+func runService(args []string) error {
+	fs := flag.NewFlagSet("service", flag.ExitOnError)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(fs.Output(), `usage: tm service [install|uninstall|status]
+
+Sets tm's server up to start at login: a launchd agent on macOS, a systemd user
+unit on Linux, a Run entry in the registry on Windows.
+
+  install    the service and start the server
+  uninstall  remove the service; sessions keep running
+  status     show whether it is installed and the server running (the default)
+`)
+	}
+	_ = fs.Parse(args)
+
+	if fs.NArg() > 1 {
+		fs.Usage()
+		os.Exit(2)
+	}
+
+	return app.RunService(fs.Arg(0), os.Stdout)
 }
 
 // sessionID parses the --id flag the hidden __worker subcommand takes, naming

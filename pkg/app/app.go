@@ -82,17 +82,23 @@ func Dialer(p config.Paths, exe string) client.Dialer {
 }
 
 // RunServer is the entrypoint for `tm server`: it runs this home's server in the
-// foreground (what a launchd or systemd unit would run) until it is stopped. With
+// foreground (what a launchd or systemd unit runs) until it is stopped. With
 // stop, it asks the running server to stop instead, and waits until it has; the
-// sessions keep running.
-func RunServer(stop bool) error {
+// sessions keep running. With detach, it starts the server in the background,
+// unless one is running, and returns once it answers.
+func RunServer(stop, detach bool) error {
 	p, err := config.New()
 	if err != nil {
 		return err
 	}
 
-	if stop {
+	switch {
+	case stop && detach:
+		return errors.New("--stop and --detach can't be used together")
+	case stop:
 		return stopServer(p)
+	case detach:
+		return startDetached(p)
 	}
 
 	exe, err := os.Executable()

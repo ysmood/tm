@@ -184,3 +184,59 @@ func TestNewSessionGetsClientEnv(t *testing.T) {
 	tm.detach()
 	tm.waitExit()
 }
+
+// A service manager stops the server with SIGTERM (`systemctl stop`, `launchctl
+// bootout`, `tm service uninstall`), which ends it as a crash does — with no
+// Bye — so its workers restart it and the sessions carry on.
+func TestWorkerRestartsTerminatedServer(t *testing.T) {
+	e := setupTM(t)
+	worker := e.spawn("aaa")
+
+	old := e.serverPID()
+	e.E(syscall.Kill(old, syscall.SIGTERM))
+	e.True(pidGone(old))
+
+	e.True(e.serverUp())
+	e.Neq(e.serverPID(), old)
+	e.True(alive(worker))
+}
+
+// tmRun runs the tm binary with args in the test's home and returns its output.
+func (e *tmEnv) tmRun(args ...string) string {
+	e.Helper()
+
+	cmd := exec.Command(e.bin, args...)
+	cmd.Env = e.env
+	out, err := cmd.CombinedOutput()
+	e.Desc("%s", out).E(err)
+
+	return string(out)
+}
+
+// `tm server --detach` starts the server in the background and returns once it
+// answers — what a login item runs; with one running already, it leaves it be.
+func TestServerDetach(t *testing.T) {
+	e := setupTM(t)
+
+	e.tmRun("server", "--detach")
+	e.True(e.serverAnswers())
+
+	pid := e.serverPID()
+
+	e.tmRun("server", "--detach")
+	e.Eq(e.serverPID(), pid)
+}
+
+// `tm service` reports a home's service, without installing anything or
+// starting a server; this test's home has never had one.
+func TestServiceStatus(t *testing.T) {
+	e := setupTM(t)
+
+	out := e.tmRun("service")
+	e.Has(out, "service  not installed")
+	e.Has(out, "server   not running")
+	e.False(e.serverAnswers())
+
+	e.tmRun("server", "--detach")
+	e.Has(e.tmRun("service", "status"), "server   running, started by tm")
+}
