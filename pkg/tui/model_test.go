@@ -1137,6 +1137,49 @@ func TestModelConnect(t *testing.T) {
 	g.Has(m.status, devbox)
 }
 
+// A paste (Cmd-V) arrives as one PasteMsg, not as key presses: it lands in the
+// picker's filter, narrowing the list, and in a prompt — with its line breaks
+// dropped, since both inputs are a single line.
+func TestModelPaste(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	g.E(st.SaveSession(store.Session{ID: "s1", Name: "alpha", Namespace: nsDefault}))
+	g.E(st.SaveSession(store.Session{ID: "s2", Name: "beta", Namespace: nsDefault}))
+
+	m := send(New(newAPI(st)), tea.PasteMsg{Content: "beta\n"})
+	g.Eq(m.pick.input.Value(), "beta")
+
+	it, ok := m.pick.selected()
+	g.True(ok)
+	g.Eq(it.text, "beta")
+
+	m = send(typeStr(New(newAPI(st)), "/connect"), keyEnterMsg)
+	m = send(m, tea.PasteMsg{Content: "tm1-abc\r\ndef\n"})
+	g.Eq(m.input.Value(), "tm1-abcdef")
+}
+
+// Ctrl-V, which most Linux terminals send to the app instead of pasting, reads
+// the clipboard and pastes it like a terminal paste; a failed read says why.
+func TestModelCtrlVPastesClipboard(t *testing.T) {
+	g := got.T(t)
+
+	m := New(newAPI(newStore(g, t)))
+	m.clipboard = func() (string, error) { return "tm1-addr\r\n", nil }
+
+	m = send(typeStr(m, "/connect"), keyEnterMsg)
+	next, cmd := m.Update(ctrlKey('v'))
+	g.NotNil(cmd)
+
+	m = send(next.(Model), cmd())
+	g.Eq(m.input.Value(), "tm1-addr")
+
+	m.clipboard = func() (string, error) { return "", errors.New("no xclip") }
+	next, cmd = m.Update(ctrlKey('v'))
+	m = send(next.(Model), cmd())
+	g.Eq(m.input.Value(), "tm1-addr")
+	g.Eq(m.status, "can't read the clipboard: no xclip")
+}
+
 // WithNamespace (backing the TM_NAMESPACE env var) opens the menu filtered to the
 // given namespace: only its sessions are listed, not the default's.
 func TestModelWithNamespace(t *testing.T) {

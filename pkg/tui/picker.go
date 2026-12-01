@@ -316,6 +316,13 @@ func (p *picker) update(msg tea.KeyPressMsg) (pickerAction, tea.Cmd) {
 	return pickNothing, cmd
 }
 
+// paste inserts text into the query at the cursor, narrowing the list as typing
+// it would.
+func (p *picker) paste(text string) {
+	p.input.InsertString(text)
+	p.refilter()
+}
+
 // selected returns the highlighted item, if any.
 func (p picker) selected() (pickerItem, bool) {
 	a, ok := p.list.SelectedItem().(listAdapter)

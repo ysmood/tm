@@ -46,6 +46,11 @@ tm
 It will enter [cli interactive mode](https://github.com/charmbracelet/bubbletea), it will list all the sessions and commands you can use.
 tm will use vscode like [fuzzy search](https://github.com/sahilm/fuzzy) to help you filter through them.
 
+Pasting works in the filter and in every prompt, with the line breaks a copy picked up dropped:
+your terminal's paste (`Cmd-V` on macOS, `Ctrl-Shift-V` on Linux, `Ctrl-V` in Windows Terminal),
+or `Ctrl-V` where the terminal leaves it to tm, which reads the clipboard of the machine tm runs
+on (on Linux through `wl-paste`, `xclip` or `xsel`).
+
 ### Create a new session
 
 The command is `/new-session`. You just type words like, `new` `ns`, `/n`, `/ns`, etc. and hit enter.

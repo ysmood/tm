@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"charm.land/bubbles/v2/textarea"
+	"github.com/atotto/clipboard"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -334,6 +335,9 @@ type Model struct {
 	upgradeLines []string
 	upgradeBusy  bool
 
+	// clipboard reads the system clipboard for Ctrl-V (see readClipboard).
+	clipboard func() (string, error)
+
 	status string
 	quit   bool
 }
@@ -349,7 +353,7 @@ const (
 
 // New builds the menu model over api. It opens in the default namespace.
 func New(api client.API) Model {
-	m := Model{api: api, input: newInput("> "), pick: newPicker()}
+	m := Model{api: api, input: newInput("> "), pick: newPicker(), clipboard: clipboard.ReadAll}
 	if sub, ok := api.(client.Subscriber); ok {
 		m.events = sub.Events()
 	}
@@ -387,6 +391,9 @@ func newInput(prompt string) textarea.Model {
 	ta.MaxHeight = 1
 	ta.SetHeight(1)
 	ta.KeyMap.InsertNewline.SetEnabled(false)
+	// Ctrl-V is the menu's (see readClipboard): the textarea's own reads the
+	// clipboard into a message of its own, which the menu would not route back.
+	ta.KeyMap.Paste.SetEnabled(false)
 
 	azure := lipgloss.Color("#00e6cb")
 
@@ -761,34 +768,104 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onConnectDone(msg)
 	case addressDone:
 		return m.onAddressDone(msg)
+	case tea.PasteMsg:
+		return m.onPaste(msg)
+	case clipboardFailed:
+		m.status = "can't read the clipboard: " + msg.err.Error()
+
+		return m, nil
 	case tea.KeyPressMsg:
-		if msg.String() == "ctrl+c" {
-			m.quit = true
+		return m.onKey(msg)
+	}
 
-			return m, tea.Quit
+	return m, nil
+}
+
+// onKey handles a key press: the keys that act the same on every screen, then
+// what the screen being shown does with it.
+func (m Model) onKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		m.quit = true
+
+		return m, tea.Quit
+	case keyCtrlV:
+		if m.mode == modePick || m.mode == modeInput {
+			return m, m.readClipboard()
 		}
+	}
 
-		switch m.mode {
-		case modePick:
-			return m.updatePick(msg)
-		case modeInput:
-			return m.updateInput(msg)
-		case modeService:
-			// Any key dismisses the service screen back to the main menu.
+	switch m.mode {
+	case modePick:
+		return m.updatePick(msg)
+	case modeInput:
+		return m.updateInput(msg)
+	case modeService:
+		// Any key dismisses the service screen back to the main menu.
+		m.showMenu()
+	case modeUpgrade:
+		// The upgrade ends by restarting tm, so it is waited out.
+		if !m.upgradeBusy {
 			m.showMenu()
-
-			return m, nil
-		case modeUpgrade:
-			// The upgrade ends by restarting tm, so it is waited out.
-			if !m.upgradeBusy {
-				m.showMenu()
-			}
-
-			return m, nil
 		}
 	}
 
 	return m, nil
+}
+
+// onPaste puts pasted text into the input that has the focus: the picker's
+// filter or a prompt. Bubble Tea turns on the terminal's bracketed paste — on
+// Windows too, where it asks the console for VT input — so a paste the terminal
+// makes (Cmd-V, Ctrl-Shift-V, Windows Terminal's Ctrl-V, a middle click) arrives
+// as one PasteMsg rather than as key presses, and so does Ctrl-V's read of the
+// clipboard (see readClipboard). The screens with no input drop it. A terminal
+// without bracketed paste types the text instead, which the inputs take as
+// typing.
+func (m Model) onPaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
+	text := oneLine(msg.Content)
+	if text == "" {
+		return m, nil
+	}
+
+	switch m.mode {
+	case modePick:
+		m.pick.paste(text)
+	case modeInput:
+		m.input.InsertString(text)
+	case modeService, modeUpgrade:
+	}
+
+	return m, nil
+}
+
+// oneLine fits pasted text to a single-line input the way a browser's text
+// field does: its line breaks are dropped, so a newline copied along with a line
+// goes, and a line the terminal wrapped joins back up.
+func oneLine(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
+// clipboardFailed reports a Ctrl-V that could not read the clipboard.
+type clipboardFailed struct{ err error }
+
+// readClipboard reads the system clipboard for Ctrl-V and hands it on as a
+// paste (see onPaste). It is for the terminals that send Ctrl-V to the app
+// rather than pasting themselves, as most on Linux and Terminal.app do; it
+// reads the clipboard through the system's own API on macOS and Windows, and
+// through wl-paste, xclip or xsel on Linux. That is the clipboard of the machine
+// tm runs on, so over ssh it is the terminal's own paste that brings the
+// user's; a failed read says why in the header.
+func (m Model) readClipboard() tea.Cmd {
+	read := m.clipboard
+
+	return func() tea.Msg {
+		text, err := read()
+		if err != nil {
+			return clipboardFailed{err}
+		}
+
+		return tea.PasteMsg{Content: text}
+	}
 }
 
 // attach resolves a chosen session into the menu's Result and quits. It never
@@ -888,6 +965,7 @@ const (
 	keyEsc   = "esc"
 	keyEnter = "enter"
 	keyCtrlD = "ctrl+d"
+	keyCtrlV = "ctrl+v"
 )
 
 func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1572,6 +1650,7 @@ func (m Model) viewHelp() string {
 		{"Ctrl-T", "new session (from the main menu)"},
 		{"Ctrl-G", "use namespace (from the main menu)"},
 		{"Ctrl-D", "like esc when the filter is empty (EOF)"},
+		{"Ctrl-V", "paste the clipboard; the terminal's own paste works too"},
 	})
 
 	switchHint := "attach to a session"
