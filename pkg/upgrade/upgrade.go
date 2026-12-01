@@ -18,7 +18,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -26,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ysmood/tm/pkg/launch"
 	"golang.org/x/mod/semver"
 )
 
@@ -375,7 +375,7 @@ func check(ctx context.Context, bin, tag string) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	out, err := launch.CommandContext(ctx, bin, []string{"version"}, nil).Output()
 	if err != nil {
 		return fmt.Errorf("the downloaded tm doesn't run here: %w", err)
 	}

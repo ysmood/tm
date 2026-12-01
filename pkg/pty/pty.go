@@ -6,6 +6,7 @@ import (
 	"os"
 
 	gopty "github.com/aymanbagabas/go-pty"
+	"github.com/ysmood/tm/pkg/launch"
 )
 
 // PTY is a running command attached to a pseudo-terminal.
@@ -27,7 +28,10 @@ func Start(name string, args, env []string, dir string, cols, rows int) (*PTY, e
 		_ = p.Resize(cols, rows)
 	}
 
-	c := p.Command(name, args...)
+	// Through the system linker where Android needs it (see launch.Wrap).
+	path, argv, env := launch.Wrap(name, args, env)
+
+	c := p.Command(path, argv[1:]...)
 	c.Env = env
 
 	c.Dir = dir

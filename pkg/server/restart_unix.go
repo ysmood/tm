@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/launch"
 	"github.com/ysmood/tm/pkg/lock"
 )
 
@@ -20,5 +21,7 @@ func restart(_ config.Paths, exe string, lk *os.File) error {
 		return err
 	}
 
-	return syscall.Exec(exe, []string{exe, "server"}, append(os.Environ(), envLock+"="+ref))
+	path, argv, env := launch.Wrap(exe, []string{"server"}, append(os.Environ(), envLock+"="+ref))
+
+	return syscall.Exec(path, argv, env)
 }

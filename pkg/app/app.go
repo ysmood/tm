@@ -38,7 +38,7 @@ func connect() (*client.Client, error) {
 	}
 
 	// The server, and the workers it starts, run this same tm binary.
-	exe, err := os.Executable()
+	exe, err := launch.Self()
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func RunServer(mode ServerMode) error {
 		return startDetached(p)
 	}
 
-	exe, err := os.Executable()
+	exe, err := launch.Self()
 	if err != nil {
 		return err
 	}
@@ -244,7 +244,7 @@ func RunWorker(id string) error {
 		return err
 	}
 
-	if exe, err := os.Executable(); err == nil {
+	if exe, err := launch.Self(); err == nil {
 		w.OnServerLost(func() {
 			time.Sleep(rand.N(maxRestartDelay))
 

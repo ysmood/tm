@@ -4,7 +4,6 @@ package launch
 
 import (
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/ysmood/tm/pkg/config"
@@ -52,8 +51,7 @@ func Server(exe string, p config.Paths) error {
 
 	defer func() { _ = logf.Close() }()
 
-	cmd := exec.Command(exe, "server")
-	cmd.Env = Env(p, nil)
+	cmd := Command(exe, []string{"server"}, Env(p, nil))
 	cmd.Stdout = logf
 	cmd.Stderr = logf
 	// The server's working directory is the home, so it pins no directory a

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/ysmood/tm/pkg/attach"
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/launch"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 	"github.com/ysmood/tm/pkg/tui"
@@ -381,7 +381,7 @@ func viewHistory(api client.API, ns, id string) error {
 // takes it over wholesale, reading keys from the terminal itself since its input
 // is r.
 func page(r io.Reader) error {
-	cmd := exec.Command("less", "-R")
+	cmd := launch.Command("less", []string{"-R"}, nil)
 	cmd.Stdin = r
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

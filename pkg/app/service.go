@@ -11,6 +11,7 @@ import (
 
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/launch"
 	"github.com/ysmood/tm/pkg/service"
 	"github.com/ysmood/tm/pkg/tui"
 	"github.com/ysmood/tm/pkg/upgrade"
@@ -55,7 +56,7 @@ func newService() (*service.Service, error) {
 // was found at in PATH when it was run that way — a package manager's link
 // keeps working across upgrades, where the file it points at may not.
 func serviceExe() (string, error) {
-	exe, err := os.Executable()
+	exe, err := launch.Self()
 	if err != nil {
 		return "", err
 	}
@@ -87,7 +88,7 @@ func serviceExe() (string, error) {
 // newUpgrader is what /self-upgrade installs the latest release with: over the
 // binary this tm runs from.
 func newUpgrader() tui.Upgrader {
-	exe, err := os.Executable()
+	exe, err := launch.Self()
 	if err != nil {
 		return nil
 	}
@@ -102,7 +103,7 @@ func startDetached(p config.Paths) error {
 		return err
 	}
 
-	exe, err := os.Executable()
+	exe, err := launch.Self()
 	if err != nil {
 		return err
 	}

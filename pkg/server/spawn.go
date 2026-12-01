@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"time"
 
 	"github.com/ysmood/tm/pkg/config"
@@ -41,9 +40,7 @@ func Spawn(exe string, p config.Paths, sess store.Session, env []string) error {
 
 	defer func() { _ = logf.Close() }()
 
-	cmd := exec.Command(exe, "__worker", "--id", sess.ID)
-
-	cmd.Env = launch.Env(p, env)
+	cmd := launch.Command(exe, []string{"__worker", "--id", sess.ID}, launch.Env(p, env))
 
 	if dirExists(sess.Cwd) {
 		cmd.Dir = sess.Cwd
