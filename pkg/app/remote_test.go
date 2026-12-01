@@ -3,7 +3,6 @@
 package app_test
 
 import (
-	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,14 +19,7 @@ func (e *tmEnv) useRelay(opt transport.Options) {
 	e.Helper()
 
 	e.env = append(e.env, config.EnvDERPMapURL+"="+opt.DERPMapURL)
-
-	srv := exec.Command(e.bin, "server")
-	srv.Env = e.env
-	e.E(srv.Start())
-
-	go func() { _ = srv.Wait() }()
-
-	e.True(e.serverUp())
+	e.startServer()
 }
 
 // sharedPair is two machines: a shares its default namespace, with session

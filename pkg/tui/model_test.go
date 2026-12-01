@@ -1096,7 +1096,14 @@ func TestModelConnect(t *testing.T) {
 	m = send(m, keyEnterMsg) // nothing pasted: the prompt stays
 	g.Eq(m.mode, modeInput)
 
-	m = send(typeStr(m, "addr"), keyEnterMsg)
+	// Connecting runs in the background, the prompt saying so meanwhile.
+	next, cmd := typeStr(m, "addr").Update(keyEnterMsg)
+	m = next.(Model)
+	g.Eq(m.mode, modeInput)
+	g.Eq(m.status, "connecting…")
+	g.NotNil(cmd)
+
+	m = send(m, cmd())
 	g.Eq(m.mode, modePick)
 	g.Eq(m.ns, nsFar)
 	g.Has(m.status, "connected to")

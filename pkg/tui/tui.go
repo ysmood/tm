@@ -310,6 +310,9 @@ type Model struct {
 	serviceLines  []string
 	serviceBusy   bool
 
+	// connecting is set while a /connect runs (see connect).
+	connecting bool
+
 	status string
 	quit   bool
 }
@@ -731,6 +734,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onEvent(msg)
 	case serviceDone:
 		return m.onServiceDone(msg)
+	case connectDone:
+		return m.onConnectDone(msg)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			m.quit = true
@@ -1276,8 +1281,16 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// connect adds the remote namespace whose address was pasted and switches to
-// it. A refused address keeps the prompt open with the reason in the header.
+// connectDone carries the outcome of a /connect back from the background,
+// where it ran: reaching another machine can take seconds, or — when it can't
+// be reached — the server's whole dial timeout.
+type connectDone struct {
+	ns  proto.Namespace
+	err error
+}
+
+// connect adds the remote namespace whose address was pasted, in the
+// background, with the prompt kept open and saying so meanwhile.
 func (m Model) connect(addr string) (tea.Model, tea.Cmd) {
 	if addr == "" {
 		m.status = "paste the address /share-namespace shows on the other machine"
@@ -1285,19 +1298,47 @@ func (m Model) connect(addr string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	ns, err := m.api.Connect(addr)
-	if err != nil {
-		m.status = err.Error()
+	if m.connecting {
+		return m, nil
+	}
+
+	m.connecting = true
+	m.status = "connecting…"
+	api := m.api
+
+	return m, func() tea.Msg {
+		ns, err := api.Connect(addr)
+
+		return connectDone{ns: ns, err: err}
+	}
+}
+
+// onConnectDone switches to the namespace /connect added. A refused address
+// leaves the prompt open with the reason in the header; either way, a user
+// who left the prompt meanwhile just sees the outcome in the header.
+func (m Model) onConnectDone(msg connectDone) (tea.Model, tea.Cmd) {
+	m.connecting = false
+
+	if msg.err != nil {
+		m.status = msg.err.Error()
 
 		return m, nil
 	}
 
-	m.ns = ns.ID
-	m.showMenu()
+	if m.mode == modeInput && m.inputPurpose == inputConnect {
+		m.ns = msg.ns.ID
+		m.showMenu()
+	} else {
+		m.namespaces()
+	}
 
-	m.status = "connected to " + m.nsLabel(ns.ID)
-	if ns.Remote != nil {
-		m.status += " on " + ns.Remote.Host
+	m.status = "connected to " + m.nsLabel(msg.ns.ID)
+	if msg.ns.Remote != nil {
+		m.status += " on " + msg.ns.Remote.Host
+	}
+
+	if m.mode == modePick && m.pickFor == pickMenu {
+		m.pick.refresh(m.menuItems())
 	}
 
 	return m, nil

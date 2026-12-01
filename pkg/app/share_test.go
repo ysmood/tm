@@ -26,15 +26,29 @@ func (e *tmEnv) withRelay(t *testing.T) transport.Options {
 	opt := transport.Options{DERPMapURL: transporttest.Relay(t)}
 	e.env = append(e.env, config.EnvDERPMapURL+"="+opt.DERPMapURL)
 
+	e.startServer()
+
+	return opt
+}
+
+// startServer starts the home's server with the test's environment, its
+// output in the server log as when tm starts it (see logServerOnFailure).
+func (e *tmEnv) startServer() {
+	e.Helper()
+
+	logf, err := os.OpenFile(e.paths.ServerLog(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	e.E(err)
+
+	defer func() { _ = logf.Close() }()
+
 	srv := exec.Command(e.bin, "server")
 	srv.Env = e.env
+	srv.Stdout, srv.Stderr = logf, logf
 	e.E(srv.Start())
 
 	go func() { _ = srv.Wait() }()
 
 	e.True(e.serverUp())
-
-	return opt
 }
 
 // remoteClient connects to a shared namespace at addr through tailcat, as tm on
