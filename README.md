@@ -295,9 +295,9 @@ treat it like a private SSH key: tm shows it only on this screen and keeps it in
 read. Run `/share-namespace` again to see the address, to rotate it — everyone connected with the old
 one is cut off, and only the new one works — or to stop sharing.
 
-A namespace keeps its address across restarts of tm's server. Connections start through Tailscale's
-public relays, which see when you connect but not what you send, and go direct when the network
-allows. Set `TM_DERP_MAP_URL` to use a relay list of your own instead.
+A namespace keeps its address across restarts of tm's server — unless the relay region it names
+leaves the relay list, when it gets a new one. Connections start through Tailscale's public relays,
+which see when you connect but not what you send, and go direct when the network allows. Set `TM_DERP_MAP_URL` to use a relay list of your own instead.
 
 ### Connect to a namespace
 
@@ -330,9 +330,8 @@ The command is `/status`. You just type words like `status`, `st`, `/s`, etc. an
 It shows an overview of tm as a whole: how many sessions are running (in total and in the current
 namespace), how many namespaces there are, how much disk tm's home directory takes, where it
 keeps its files and sockets, and its server's process id and uptime. The namespaces you share are
-listed, with a warning when an address has gone stale (its relay region changed: share it again
-to pick a new one), and so are the ones you connected from other machines, with their round-trip
-time and whether the connection is direct or relayed. No address is ever shown here.
+listed, and so are the ones you connected from other machines, with their round-trip time and
+whether the connection is direct or relayed. No address is ever shown here.
 
 Below that, each session in the current namespace is listed with its background process id, how
 long it has been up, and how much disk its directory takes — mostly its history log, so this is

@@ -23,7 +23,6 @@ type share struct {
 	ready chan struct{}
 	t     *transport.Share
 	err   error
-	stale bool
 
 	streams map[*proto.Conn]struct{}
 }
@@ -36,11 +35,8 @@ func (sh *share) state() string {
 		return proto.StateStarting
 	}
 
-	switch {
-	case sh.err != nil:
+	if sh.err != nil {
 		return "error: " + sh.err.Error()
-	case sh.stale:
-		return proto.StateStale
 	}
 
 	return ""
@@ -80,15 +76,15 @@ func (s *Server) startShares() {
 func (s *Server) startShare(id string, keys *transport.Keys) *share {
 	sh := &share{ns: id, ready: make(chan struct{}), streams: map[*proto.Conn]struct{}{}}
 	s.shares[id] = sh
-	pinned := keys.Region != nil
+	region := keys.Region
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), shareTimeout)
 		defer cancel()
 
 		t, err := transport.Listen(ctx, keys, s.topt)
-		if err == nil && !pinned {
-			// The region tailcat picked is pinned from now on.
+		if err == nil && keys.Region != region {
+			// The region picked is the address's from now on.
 			err = s.saveKeys(id, keys)
 		}
 
@@ -114,10 +110,6 @@ func (s *Server) startShare(id string, keys *transport.Keys) *share {
 
 		s.broadcast(proto.Event{Kind: proto.EventNamespaces})
 
-		if pinned {
-			go s.checkStale(sh, keys)
-		}
-
 		for {
 			nc, err := t.Accept()
 			if err != nil {
@@ -129,22 +121,6 @@ func (s *Server) startShare(id string, keys *transport.Keys) *share {
 	}()
 
 	return sh
-}
-
-// checkStale marks a share whose pinned relay region has changed or gone.
-func (s *Server) checkStale(sh *share, keys *transport.Keys) {
-	ctx, cancel := context.WithTimeout(context.Background(), shareTimeout)
-	defer cancel()
-
-	if !transport.Stale(ctx, keys, s.topt) {
-		return
-	}
-
-	s.mu.Lock()
-	sh.stale = true
-	s.mu.Unlock()
-
-	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
 }
 
 // waitShare waits for sh's listener and returns its address.

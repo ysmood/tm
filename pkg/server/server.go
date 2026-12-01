@@ -41,9 +41,9 @@ type Server struct {
 	shares map[string]*share
 	topt   transport.Options
 	// remotes is each remote namespace being followed, by id (see remote.go).
-	remotes map[string]*remote
-	stopping     bool
-	stopped      chan struct{}
+	remotes  map[string]*remote
+	stopping bool
+	stopped  chan struct{}
 
 	// recordMu serializes the requests that check-then-write a record (names
 	// must stay unique), which clients may send at the same time.

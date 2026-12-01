@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -289,12 +290,7 @@ func (m Model) writeNamespaces(b *strings.Builder) {
 		rows := make([][2]string, 0, len(s.shared))
 
 		for _, n := range s.shared {
-			state := "shared"
-			if n.State == proto.StateStale {
-				state = "stale address: share it again to pick a new relay region"
-			} else if n.State != "" {
-				state = n.State
-			}
+			state := cmp.Or(n.State, "shared")
 
 			rows = append(rows, [2]string{m.nsLabel(n.ID), state})
 		}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tailscale/tailcat"
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/transport"
 	"github.com/ysmood/tm/pkg/transport/transporttest"
@@ -31,7 +32,8 @@ func TestSavedKeysKeepTheAddress(t *testing.T) {
 
 	first, err := transport.Listen(ctx, keys, opt)
 	g.E(err)
-	g.NotNil(keys.Region) // the region picked is recorded, to pin it from now on
+	g.Neq(keys.Region, 0) // the region picked is recorded, for the address to keep
+	g.Eq(transport.Addr(keys), first.Addr())
 	g.E(first.Close())
 
 	// What is saved to disk, and read back.
@@ -50,8 +52,26 @@ func TestSavedKeysKeepTheAddress(t *testing.T) {
 	g.E(err)
 	g.Cleanup(func() { _ = other.Close() })
 	g.Neq(other.Addr(), first.Addr())
+}
 
-	g.False(transport.Stale(ctx, &saved, opt))
+// The address names its relay region by number, so it is short; and a region
+// that left the relay list is replaced, since no address can reach it.
+func TestAddressNamesTheRegion(t *testing.T) {
+	g, ctx, opt := setup(t)
+
+	keys := transport.NewKeys()
+	keys.Region = 999 // no such region
+
+	share, err := transport.Listen(ctx, keys, opt)
+	g.E(err)
+	g.Cleanup(func() { _ = share.Close() })
+	g.Neq(keys.Region, 999)
+
+	ci, err := tailcat.ParseAddr(tailcat.Addr(share.Addr()))
+	g.E(err)
+	g.Eq(ci.RegionID, keys.Region)
+	g.Len(ci.Region, 0)
+	g.Lt(len(share.Addr()), 160)
 }
 
 // A tunnel to the address reaches the listener.

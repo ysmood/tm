@@ -182,7 +182,7 @@ func TestStatusNamespaces(t *testing.T) {
 	g.Eq(remoteSummary(proto.StatusNamespace{Host: devbox, State: "offline"}), "on devbox · offline")
 
 	m := send(New(newAPI(statusStore(g, t))), wide)
-	m.stats.shared = []proto.StatusNamespace{{ID: nsWork, State: proto.StateStale}}
+	m.stats.shared = []proto.StatusNamespace{{ID: nsWork, State: proto.StateStarting}}
 	m.stats.remotes = []proto.StatusNamespace{{ID: nsFar, Host: devbox, Path: "relayed"}}
 	m.stats.serverPID = 4242
 	m.stats.serverStarted = time.Now().Add(-time.Hour)
@@ -190,6 +190,6 @@ func TestStatusNamespaces(t *testing.T) {
 
 	v := m.View().Content
 	g.Has(v, "pid 4242 · up 1h")
-	g.Has(v, "stale address")
+	g.Has(v, "starting")
 	g.Has(v, "on devbox · relayed")
 }

@@ -46,9 +46,6 @@ type Namespace struct {
 const (
 	// StateStarting: a shared namespace's listener is coming up.
 	StateStarting = "starting"
-	// StateStale: a shared namespace's address pins a relay region that has
-	// changed or gone; sharing it again picks a new one.
-	StateStale = "stale"
 	// StateConnecting: a remote namespace's tunnel is coming up.
 	StateConnecting = "connecting"
 	// StateOffline: a remote namespace can't be reached.
