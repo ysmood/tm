@@ -1,6 +1,15 @@
 # Overview
 
-A light weight terminal multiplexer manager. It allows you to use each session just like a normal shell. Unlike tmux or screen, no need to use complex key-bindings to scroll through panes or windows. It's designed to be simple and easy to use for modern terminal applications.
+A terminal session manager whose shells you can also use from your other machines. Each session
+works just like a normal shell, and keeps running after you close the terminal. Unlike tmux or
+screen, there are no complex key-bindings to learn for scrolling or for panes and windows. It's
+designed to be simple and easy to use with modern terminal applications.
+
+Share a namespace — a group of sessions — and use its shells from another machine as if they were
+local: list, attach to, create and kill them from that machine's `tm`. Connections go over
+[tailcat](https://github.com/tailscale/tailcat) — direct when the network allows, through a relay
+otherwise — with no SSH server, port forwarding or account to set up; the address you paste is the
+only credential.
 
 <img width="600" alt="Image" src="https://github.com/user-attachments/assets/d5caa2e7-8698-4a6b-a64f-3452067e2b5c" />
 

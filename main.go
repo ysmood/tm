@@ -1,4 +1,5 @@
-// Command tm is a lightweight terminal multiplexer manager. Running it with no
+// Command tm is a terminal session manager whose shells can also be used from
+// other machines (see `/share-namespace` in its menu). Running it with no
 // arguments opens the interactive menu, starting tm's server in the background
 // when it isn't running. `tm server` runs that server in the foreground, and
 // `tm server --stop` stops it; `tm service install` has it start at login. The
