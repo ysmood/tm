@@ -1146,3 +1146,20 @@ func TestModelWithCurrentSessionAdoptsNamespace(t *testing.T) {
 	m = send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	g.Has(m.headerTitle(), nsWork) // the namespace shown in the header follows the session
 }
+
+// A long namespace name — the default one is named after the host, and hosts
+// can be named so — is cut short in the header, so the status still shows.
+func TestModelHeaderKeepsStatusWithLongName(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+
+	long := strings.Repeat("sjc20-bb712-f0936750", 3)
+	g.E(st.SaveNamespace(store.Namespace{ID: "long", Name: long}))
+
+	m := send(New(newAPI(st)).WithNamespace("long").WithStatus("connected to far"),
+		tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	v := ansi.Strip(m.View().Content)
+	g.Has(v, "connected to far")
+	g.False(strings.Contains(v, long))
+}

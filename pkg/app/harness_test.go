@@ -491,9 +491,10 @@ func (tm *term) mustFromRemote(mark int, want string) {
 	tm.write("x")
 	time.Sleep(2 * time.Second)
 
-	tm.Desc("never saw a fresh %q; output since the mark (%d of %d bytes): %q\n"+
+	tm.Logf("never saw a fresh %q; output since the mark (%d of %d bytes): %q\n"+
 		"tm alive: %v; drew after a key: %q\nlast output: %q",
-		want, len(all)-mark, len(all), tm.since(mark), alive, tm.since(probe), tail).Fail()
+		want, len(all)-mark, len(all), tm.since(mark), alive, tm.since(probe), tail)
+	tm.FailNow()
 }
 
 // run types a command into the attached session's shell and waits for the

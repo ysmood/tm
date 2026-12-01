@@ -692,7 +692,7 @@ func (m *Model) showNamespaces(p pickPurpose) {
 		}
 
 		label := m.nsLabel(n.ID)
-		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n)}
+		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n, 0)}
 
 		if n.ID == m.ns {
 			item.hint = strings.TrimPrefix(item.hint+", "+currentHint, ", ")
@@ -1402,14 +1402,18 @@ func (m Model) viewPick() string {
 	return m.box(m.headerTitle(), []string{m.pick.inputView(), m.pick.listView()})
 }
 
+// maxHeaderName caps a name in the header — a namespace's, its host's — so a
+// long one, as hostnames can be, leaves room for its state and the status.
+const maxHeaderName = 24
+
 // headerTitle is the text embedded in the top border of the query box: the
 // session (when nested), the active namespace, and any transient status note.
 func (m Model) headerTitle() string {
 	th := styles()
 
-	title := th.dim.Render("namespace: ") + th.item.Render(m.nsLabel(m.ns))
+	title := th.dim.Render("namespace: ") + th.item.Render(ansi.Truncate(m.nsLabel(m.ns), maxHeaderName, "…"))
 	if ns, ok := m.nsByID(m.ns); ok {
-		if hint := nsHint(ns); hint != "" {
+		if hint := nsHint(ns, maxHeaderName); hint != "" {
 			title += th.dim.Render(" (" + hint + ")")
 		}
 	}

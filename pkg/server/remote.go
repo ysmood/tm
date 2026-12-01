@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -301,6 +302,7 @@ func (s *Server) wait(r *remote, d time.Duration) bool {
 func (s *Server) refreshRemote(r *remote, c *client.Client) error {
 	sessions, err := timed(func() ([]proto.Session, error) { return c.Sessions(r.id) })
 	if err != nil {
+		log.Printf("remote namespace %s: list sessions: %v", r.id, err)
 		s.setRemoteState(r, proto.StateOffline)
 
 		return err
@@ -349,7 +351,8 @@ func (s *Server) syncRemote(r *remote, name, host string) {
 	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
 }
 
-// setRemoteState records r's state, telling subscribers when it changed.
+// setRemoteState records r's state, telling subscribers — and the log — when
+// it changed.
 func (s *Server) setRemoteState(r *remote, state string) {
 	r.mu.Lock()
 	changed := r.state != state
@@ -357,6 +360,7 @@ func (s *Server) setRemoteState(r *remote, state string) {
 	r.mu.Unlock()
 
 	if changed {
+		log.Printf("remote namespace %s: %s", r.id, cmp.Or(state, "connected"))
 		s.broadcast(proto.Event{Kind: proto.EventNamespaces})
 	}
 }

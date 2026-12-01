@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/proto"
 )
 
@@ -137,12 +138,18 @@ func (m Model) nsByID(id string) (proto.Namespace, bool) {
 }
 
 // nsHint is what a namespace's row in the choosers says about it: shared or
-// remote, and how it is doing.
-func nsHint(n proto.Namespace) string {
+// remote, and how it is doing. A host longer than maxHost (when positive) is
+// cut short.
+func nsHint(n proto.Namespace, maxHost int) string {
 	var parts []string
 
 	if n.IsRemote() {
-		parts = append(parts, "⇄ "+n.Remote.Host)
+		host := n.Remote.Host
+		if maxHost > 0 {
+			host = ansi.Truncate(host, maxHost, "…")
+		}
+
+		parts = append(parts, "⇄ "+host)
 	} else if n.Shared {
 		parts = append(parts, "shared")
 	}
