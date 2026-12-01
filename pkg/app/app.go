@@ -109,13 +109,31 @@ func RunServer(stop bool) error {
 const stopTimeout = 10 * time.Second
 
 // stopServer asks home p's server to stop and waits until its lock is free, so
-// whatever runs next finds no server. With no server running it does nothing.
+// whatever runs next finds no server. With no server running it does nothing;
+// one still starting — it holds the lock, but doesn't answer yet — is waited for.
 func stopServer(p config.Paths) error {
 	addr := proto.ServerAddr(p)
+	deadline := time.Now().Add(stopTimeout)
 
-	c, err := client.Connect(func() (net.Conn, error) { return proto.Dial(addr) })
-	if err != nil {
-		return nil
+	var c *client.Client
+
+	for {
+		var err error
+
+		c, err = client.Connect(func() (net.Conn, error) { return proto.Dial(addr) })
+		if err == nil {
+			break
+		}
+
+		if lock.Probe(p.ServerLock()) != lock.Held {
+			return nil
+		}
+
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the tm server holds %s but doesn't answer: %w", p.ServerLock(), err)
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	defer func() { _ = c.Close() }()
@@ -125,8 +143,6 @@ func stopServer(p config.Paths) error {
 			return err
 		}
 	}
-
-	deadline := time.Now().Add(stopTimeout)
 
 	for lock.Probe(p.ServerLock()) == lock.Held {
 		if time.Now().After(deadline) {

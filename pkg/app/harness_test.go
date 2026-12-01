@@ -216,8 +216,8 @@ func newEnv(g got.G, paths config.Paths) *tmEnv {
 	g.E(err)
 
 	e := &tmEnv{G: g, paths: paths, st: store.New(paths), bin: bin, env: childEnv(paths)}
-	e.killLeftoverWorkers()
 	e.stopServer()
+	e.killLeftoverWorkers()
 
 	def, err := e.st.EnsureDefaultNamespace()
 	g.E(err)
@@ -254,8 +254,9 @@ func (e *tmEnv) killLeftoverWorkers() {
 
 // stopServer registers a cleanup that stops the test's server, if one was
 // started, with `tm server --stop` — so its workers, which a crashed server
-// would have restart it, let it go. Registered after killLeftoverWorkers, it
-// runs before it.
+// would have restart it, let it go. Registered before killLeftoverWorkers, it
+// runs after it: a worker still waiting to restart a server the test crashed
+// would otherwise start one after this stop, and leave it running.
 func (e *tmEnv) stopServer() {
 	e.Cleanup(func() {
 		cmd := exec.Command(e.bin, "server", "--stop")
