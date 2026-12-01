@@ -113,8 +113,9 @@ func (p Paths) NamespaceFile(id string) string {
 	return filepath.Join(p.NamespaceDir(id), "meta.json")
 }
 
-// TailcatFile holds a shared namespace's tailcat keys, from which its address is
-// derived — a secret, so 0600.
+// TailcatFile holds a namespace's keys — a shared one's, from which its address
+// is derived, or the one this machine proves who it is to a remote one with: a
+// secret either way, so 0600.
 func (p Paths) TailcatFile(id string) string {
 	return filepath.Join(p.NamespaceDir(id), "tailcat.json")
 }

@@ -74,7 +74,8 @@ func TestAddressNamesTheRegion(t *testing.T) {
 	g.Lt(len(share.Addr()), 160)
 }
 
-// A tunnel to the address reaches the listener.
+// A tunnel to the address reaches the listener, and each stream says which
+// machine it is from.
 func TestTunnelReachesShare(t *testing.T) {
 	g, ctx, opt := setup(t)
 
@@ -82,11 +83,23 @@ func TestTunnelReachesShare(t *testing.T) {
 	g.E(err)
 	g.Cleanup(func() { _ = share.Close() })
 
+	opt.Identity = transport.NewIdentity()
+	from := make(chan string, 1)
+
 	go func() {
 		c, err := share.Accept()
-		if err == nil {
-			_, _ = io.Copy(c, c)
+		if err != nil {
+			return
 		}
+
+		machine, err := share.Identify(c)
+		if err != nil {
+			machine = err.Error()
+		}
+
+		from <- machine
+
+		_, _ = io.Copy(c, c)
 	}()
 
 	// A pasted address may have been wrapped by the terminal it was copied from.
@@ -103,6 +116,8 @@ func TestTunnelReachesShare(t *testing.T) {
 
 	_, err = c.Write([]byte("meow"))
 	g.E(err)
+
+	g.Eq(<-from, opt.Identity.Public())
 
 	buf := make([]byte, 4)
 	_, err = io.ReadFull(c, buf)

@@ -6,8 +6,11 @@ package transport
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -40,6 +43,54 @@ func NewKeys() *Keys {
 	return &Keys{Node: key.NewNode(), PSK: tailcat.NewPresharedKey()}
 }
 
+// Identity is the key a machine proves who it is with, on each stream it opens
+// to a namespace shared elsewhere: the namespace's server lets machines in by
+// the public half. It is a secret, so it is stored 0600.
+type Identity struct {
+	Key ed25519.PrivateKey `json:"key"`
+}
+
+// NewIdentity makes an identity.
+func NewIdentity() *Identity {
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		panic(err)
+	}
+
+	return &Identity{Key: priv}
+}
+
+// Public is the public half of the identity, as Share.Identify reports it.
+func (id *Identity) Public() string {
+	pub, _ := id.Key.Public().(ed25519.PublicKey)
+
+	return base64.RawURLEncoding.EncodeToString(pub)
+}
+
+// proofContext is signed along with a tunnel's key, so a proof is good for
+// nothing else.
+const proofContext = "tm: stream from the machine with this tailcat key\x00"
+
+// proofSize is the length of the proof a tunnel opens each stream with: the
+// public key, then the signature.
+const proofSize = ed25519.PublicKeySize + ed25519.SignatureSize
+
+// proof is what a tunnel connecting with tailcat key node opens each stream
+// with, to prove it is id's: id's public key, and its signature of node. The
+// tunnel's key is new for each tunnel and only its holder can send from it, so
+// whoever sees a proof can't use it.
+func (id *Identity) proof(node key.NodePublic) []byte {
+	pub, _ := id.Key.Public().(ed25519.PublicKey)
+
+	return append(pub, ed25519.Sign(id.Key, node.AppendTo([]byte(proofContext)))...)
+}
+
+// ErrNoProof is a stream that didn't open with a valid proof of who sent it.
+var ErrNoProof = errors.New("the stream carries no valid proof of its machine")
+
+// proofTimeout bounds the wait for a stream's proof.
+const proofTimeout = 10 * time.Second
+
 // Logf is a printf-style logger.
 type Logf func(format string, args ...any)
 
@@ -51,6 +102,9 @@ type Options struct {
 	DERPMapURL string
 	// Logf receives tailcat's diagnostics, with the address redacted.
 	Logf Logf
+	// Identity is who a tunnel's streams say they are from. Nil, each tunnel
+	// makes up its own, which no server has let in before.
+	Identity *Identity
 }
 
 // logf wraps opt.Logf so it never writes secret, and drops tailcat's verbose
@@ -143,12 +197,39 @@ func Addr(keys *Keys) string {
 	return string(ci.Addr())
 }
 
-// Addr is the namespace's tailcat address: the only credential needed to reach
-// it.
+// Addr is the namespace's tailcat address, which a machine needs to reach it
+// (and to be let in).
 func (s *Share) Addr() string { return s.addr }
 
 // Accept waits for the next stream from a client.
 func (s *Share) Accept() (net.Conn, error) { return s.ln.Accept() }
+
+// Identify reads the proof a stream Accept returned opens with, and returns
+// the public key of the machine that sent it — checked against the tailcat key
+// the stream came from, which the tunnel authenticated.
+func (s *Share) Identify(nc net.Conn) (string, error) {
+	node, ok := s.srv.PeerKey(nc.RemoteAddr())
+	if !ok {
+		return "", ErrNoProof
+	}
+
+	_ = nc.SetReadDeadline(time.Now().Add(proofTimeout))
+
+	p := make([]byte, proofSize)
+	if _, err := io.ReadFull(nc, p); err != nil {
+		return "", err
+	}
+
+	_ = nc.SetReadDeadline(time.Time{})
+
+	pub := ed25519.PublicKey(p[:ed25519.PublicKeySize])
+
+	if !ed25519.Verify(pub, node.AppendTo([]byte(proofContext)), p[ed25519.PublicKeySize:]) {
+		return "", ErrNoProof
+	}
+
+	return base64.RawURLEncoding.EncodeToString(pub), nil
+}
 
 // StopAccepting stops taking new streams, leaving the open ones up until Close.
 func (s *Share) StopAccepting() { _ = s.ln.Close() }
@@ -162,7 +243,8 @@ func (s *Share) Close() error {
 
 // Tunnel reaches one remote namespace at its tailcat address.
 type Tunnel struct {
-	c *tailcat.Client
+	c     *tailcat.Client
+	proof []byte
 }
 
 // ErrBadAddress is an address that isn't a tailcat address.
@@ -180,19 +262,47 @@ func CleanAddr(s string) (string, error) {
 	return addr, nil
 }
 
-// NewTunnel prepares a tunnel to the namespace at addr. It connects on first
-// use.
+// NewTunnel prepares a tunnel to the namespace at addr, whose streams say they
+// are opt.Identity's. It connects on first use.
 func NewTunnel(addr string, opt Options) *Tunnel {
+	id := opt.Identity
+	if id == nil {
+		id = NewIdentity()
+	}
+
+	// A new tailcat key for each tunnel: the server knows nothing of it, so it
+	// is quick to connect, and no two tunnels share one at the relay.
+	node := key.NewNode()
+
 	c := tailcat.NewClient(tailcat.Addr(addr))
+	c.Key = node
 	c.DERPMapURL = opt.DERPMapURL
 	c.Logf = opt.logf(addr)
 
-	return &Tunnel{c: c}
+	return &Tunnel{c: c, proof: id.proof(node.Public())}
 }
 
-// Dial opens a stream to the remote namespace's server.
+// Dial opens a stream to the remote namespace's server, opening it with the
+// proof of who it is from.
 func (t *Tunnel) Dial(ctx context.Context) (net.Conn, error) {
-	return t.c.DialTCPPort(ctx, port)
+	nc, err := t.c.DialTCPPort(ctx, port)
+	if err != nil {
+		return nil, err
+	}
+
+	if d, ok := ctx.Deadline(); ok {
+		_ = nc.SetWriteDeadline(d)
+	}
+
+	if _, err := nc.Write(t.proof); err != nil {
+		_ = nc.Close()
+
+		return nil, err
+	}
+
+	_ = nc.SetWriteDeadline(time.Time{})
+
+	return nc, nil
 }
 
 // Ping registers with the remote server again — what a client must do once that

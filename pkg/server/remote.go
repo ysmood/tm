@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net"
@@ -36,6 +37,9 @@ const (
 // read. The remote server sees this server as a caller scoped to the namespace.
 type remote struct {
 	id string
+	// key is who the tunnel's streams say they are from: the namespace's server
+	// let this machine in by it.
+	key *transport.Identity
 
 	mu  sync.Mutex
 	ns  proto.Namespace
@@ -74,9 +78,11 @@ func (s *Server) remote(id string) *remote {
 			return nil
 		}
 
+		key := s.remoteKey(id)
+
 		s.mu.Lock()
 		if r = s.remotes[id]; r == nil {
-			r = &remote{id: id, ns: ns, closed: make(chan struct{})}
+			r = &remote{id: id, key: key, ns: ns, closed: make(chan struct{})}
 			s.remotes[id] = r
 		}
 		s.mu.Unlock()
@@ -151,10 +157,61 @@ func (r *remote) tunnel(opt transport.Options) *transport.Tunnel {
 	defer r.mu.Unlock()
 
 	if r.tun == nil {
+		opt.Identity = r.key
 		r.tun = transport.NewTunnel(r.ns.Remote.Addr, opt)
 	}
 
 	return r.tun
+}
+
+// remoteKey is the key this machine proves who it is to remote namespace id
+// with, read from the namespace's secret file — or made and saved there. Each
+// remote namespace has its own, so the machines sharing them can't tell they
+// are one.
+func (s *Server) remoteKey(id string) *transport.Identity {
+	data, err := s.core.st.Secret(id)
+	if err == nil && data != nil {
+		var key transport.Identity
+		if err = json.Unmarshal(data, &key); err == nil {
+			return &key
+		}
+	}
+
+	if err != nil {
+		log.Printf("remote namespace %s: read its key: %v: making a new one", id, err)
+	}
+
+	key := transport.NewIdentity()
+	s.saveRemoteKey(id, key)
+
+	return key
+}
+
+func (s *Server) saveRemoteKey(id string, key *transport.Identity) {
+	data, err := json.Marshal(key)
+	if err == nil {
+		err = s.core.st.SaveSecret(id, data)
+	}
+
+	if err != nil {
+		log.Printf("remote namespace %s: save its key: %v", id, err)
+	}
+}
+
+// keyFor is the key to connect to the namespace at addr with: the one used
+// before when it is connected already — the namespace may have let it in —
+// otherwise a new one.
+func (s *Server) keyFor(addr string) *transport.Identity {
+	list, err := s.core.st.ListNamespaces()
+	if err == nil {
+		for _, ns := range list {
+			if ns.IsRemote() && ns.Remote.Addr == addr {
+				return s.remoteKey(ns.ID)
+			}
+		}
+	}
+
+	return transport.NewIdentity()
 }
 
 // watchRemote keeps remote namespace r connected while it is needed: it opens
@@ -172,6 +229,13 @@ func (s *Server) watchRemote(r *remote) {
 
 	for !s.isStopping() {
 		c, err := client.Connect(func() (net.Conn, error) { return r.dialWith(s.topt) })
+		if notLetIn(err) {
+			// Trying again could only take the next machine's turn.
+			s.remoteBye(r, proto.ByeNotLetIn)
+
+			return
+		}
+
 		if err != nil {
 			s.setRemoteState(r, proto.StateOffline)
 
@@ -253,8 +317,17 @@ func (s *Server) followRemote(r *remote, c *client.Client) (stop bool) {
 	}
 }
 
+// notLetIn reports whether err is a shared namespace's server refusing this
+// machine, as one it hasn't let in.
+func notLetIn(err error) bool {
+	var bye *proto.ByeError
+
+	return errors.As(err, &bye) && bye.Reason == proto.ByeNotLetIn
+}
+
 // remoteBye handles the remote server closing the stream on purpose. A rotated
-// or unshared address will never work again; a stopped server may come back.
+// or unshared address will never work again, nor will one that didn't let this
+// machine in; a stopped server may come back.
 func (s *Server) remoteBye(r *remote, reason string) (stop bool) {
 	if reason == proto.ByeStopping {
 		s.setRemoteState(r, proto.StateOffline+": its server stopped")
@@ -448,9 +521,23 @@ func (s *Server) Connect(addr string) (proto.Namespace, error) {
 		return proto.Namespace{}, err
 	}
 
-	probe := &remote{ns: proto.Namespace{Remote: &proto.Remote{Addr: addr}}, closed: make(chan struct{})}
+	// Checked before dialing, which would let this machine into its own
+	// namespace — and spend the turn of the machine the address is for.
+	if s.shareAddr(addr) {
+		return proto.Namespace{}, errLocalNamespace
+	}
+
+	key := s.keyFor(addr)
+	probe := &remote{key: key, ns: proto.Namespace{Remote: &proto.Remote{Addr: addr}}, closed: make(chan struct{})}
 
 	c, err := client.Connect(func() (net.Conn, error) { return probe.dialWith(s.topt) })
+	if notLetIn(err) {
+		probe.close()
+
+		return proto.Namespace{}, errors.New("the namespace's machine didn't let this one in: " +
+			"open /share-namespace there to show its address, then connect within 3 minutes")
+	}
+
 	if err != nil {
 		probe.close()
 
@@ -472,16 +559,16 @@ func (s *Server) Connect(addr string) (proto.Namespace, error) {
 		return proto.Namespace{}, errors.New("the address names no single namespace")
 	}
 
-	return s.addRemote(list[0], addr, host)
+	return s.addRemote(list[0], addr, host, key)
 }
 
-// addRemote records the remote namespace ns, reached at addr on host.
-func (s *Server) addRemote(ns proto.Namespace, addr, host string) (proto.Namespace, error) {
+// addRemote records the remote namespace ns, reached at addr on host with key.
+func (s *Server) addRemote(ns proto.Namespace, addr, host string, key *transport.Identity) (proto.Namespace, error) {
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
 
 	if old, err := s.core.st.GetNamespace(ns.ID); err == nil && !old.IsRemote() {
-		return proto.Namespace{}, errors.New("this is a local namespace")
+		return proto.Namespace{}, errLocalNamespace
 	}
 
 	rec := store.Namespace{
@@ -493,6 +580,8 @@ func (s *Server) addRemote(ns proto.Namespace, addr, host string) (proto.Namespa
 		return proto.Namespace{}, err
 	}
 
+	s.saveRemoteKey(ns.ID, key)
+
 	// A namespace connected again — say, with a rotated address — starts over.
 	s.forgetRemote(ns.ID)
 	s.remote(ns.ID)
@@ -500,6 +589,10 @@ func (s *Server) addRemote(ns proto.Namespace, addr, host string) (proto.Namespa
 
 	return rec, nil
 }
+
+// errLocalNamespace is an address /connect was given of a namespace of this
+// machine.
+var errLocalNamespace = errors.New("this is a local namespace")
 
 // forgetRemote stops following remote namespace id.
 func (s *Server) forgetRemote(id string) {

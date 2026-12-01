@@ -46,6 +46,9 @@ type Namespace struct {
 const (
 	// StateStarting: a shared namespace's listener is coming up.
 	StateStarting = "starting"
+	// StateLettingIn: a shared namespace lets in the next machine to connect,
+	// for a few minutes after its address was shown.
+	StateLettingIn = "letting a machine in"
 	// StateConnecting: a remote namespace's tunnel is coming up.
 	StateConnecting = "connecting"
 	// StateOffline: a remote namespace can't be reached.
@@ -54,8 +57,9 @@ const (
 
 // Remote locates a namespace hosted by another server.
 type Remote struct {
-	// Addr is the namespace's tailcat address. It is the only credential needed to
-	// reach the namespace, so it is a secret: it is stored 0600 and never logged.
+	// Addr is the namespace's tailcat address. It is what a machine needs to
+	// reach the namespace and be let in, so it is a secret: it is stored 0600
+	// and never logged.
 	Addr string `json:"addr"`
 	// Host is the remote server's hostname, from its hello reply.
 	Host string `json:"host"`

@@ -404,8 +404,8 @@ func (s *Store) DeleteNamespace(id string) error {
 	return os.RemoveAll(s.paths.NamespaceDir(id))
 }
 
-// SaveSecret atomically writes a namespace's secret file (its tailcat keys),
-// readable only by the user.
+// SaveSecret atomically writes a namespace's secret file (see
+// config.Paths.TailcatFile), readable only by the user.
 func (s *Store) SaveSecret(id string, data []byte) error {
 	return atomicWrite(s.paths.TailcatFile(id), data, 0o600)
 }

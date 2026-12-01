@@ -40,6 +40,9 @@ type Server struct {
 	// share.go), and topt how tailcat is set up.
 	shares map[string]*share
 	topt   transport.Options
+	// window is how long a shared namespace lets the next machine in, from when
+	// its address is shown: letInWindow, but tests can't wait that long.
+	window time.Duration
 	// remotes is each remote namespace being followed, by id (see remote.go).
 	remotes  map[string]*remote
 	stopping bool
@@ -110,6 +113,7 @@ func New(core *Core) *Server {
 		workers:      map[string]*proto.Conn{},
 		incompatible: map[string]bool{},
 		shares:       map[string]*share{},
+		window:       letInWindow,
 		remotes:      map[string]*remote{},
 		stopped:      make(chan struct{}),
 	}

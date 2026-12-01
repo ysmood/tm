@@ -1063,7 +1063,7 @@ func TestModelShareNamespace(t *testing.T) {
 	m = send(m, keyEnterMsg)
 	g.Eq(m.mode, modeAddress)
 	g.Has(m.View().Content, "the-address")
-	g.Has(m.View().Content, "private SSH key")
+	g.Has(m.View().Content, "Keep the address private")
 
 	m = send(m, keyEnterMsg) // any key goes back
 	g.Eq(m.mode, modePick)

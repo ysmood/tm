@@ -37,8 +37,8 @@ type NamespaceAPI interface {
 	DropNamespace(id string) error
 
 	// ShareNamespace shares a local namespace over tailcat and returns its
-	// address — the only credential needed to use it — or just returns the
-	// address of one already shared.
+	// address, or just returns the address of one already shared. Either way the
+	// namespace lets in the next machine to connect, for a few minutes.
 	ShareNamespace(id string) (string, error)
 	// RotateNamespace gives a shared namespace a new address, cutting off
 	// everyone connected with the old one.

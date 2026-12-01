@@ -8,8 +8,8 @@ designed to be simple and easy to use with modern terminal applications.
 Share a namespace — a group of sessions — and use its shells from another machine as if they were
 local: list, attach to, create and kill them from that machine's `tm`. Connections go over
 [tailcat](https://github.com/tailscale/tailcat) — direct when the network allows, through a relay
-otherwise — with no SSH server, port forwarding or account to set up; the address you paste is the
-only credential.
+otherwise — with no SSH server, port forwarding or account to set up: paste the address the sharing
+machine shows, and it lets your machine in.
 
 <img width="600" alt="Image" src="https://github.com/user-attachments/assets/d5caa2e7-8698-4a6b-a64f-3452067e2b5c" />
 
@@ -290,10 +290,15 @@ machine adds it with `/connect`. From there the namespace works in that machine'
 its own: its sessions are listed, and attaching, creating, renaming and killing them all work.
 A session created from another machine starts in the directory of the namespace's newest session.
 
-The address is the only credential. **Anyone who has it can use the namespace's shells, as you**, so
-treat it like a private SSH key: tm shows it only on this screen and keeps it in files only you can
-read. Run `/share-namespace` again to see the address, to rotate it — everyone connected with the old
-one is cut off, and only the new one works — or to stop sharing.
+Showing the address lets one machine in: the first to `/connect` with it in the next 3 minutes is
+let in for good, and the screen says once that window has closed. To let in another machine, show
+the address again. Any other machine is refused, and its tm doesn't keep trying, so a copy of the
+address that went astray can't wait for the next window. **Machines let in can use the namespace's
+shells, as you.** Keep the address private all the same — during a window it is all a machine
+needs — which is why tm shows it only on this screen and keeps it in files only you can read.
+
+Run `/share-namespace` again to see the address, to rotate it — every machine let in is cut off and
+forgotten, and the next to connect with the new address is let in — or to stop sharing.
 
 A namespace keeps its address across restarts of tm's server — unless the relay region it names
 leaves the relay list, when it gets a new one. Connections start through Tailscale's public relays,
@@ -311,7 +316,8 @@ is kept, in a file only you can read, until you drop it.
 Your tm server keeps one connection to each such namespace for every `tm` you open, so the menu
 shows its sessions at once and updates as they change. While the other machine can't be reached the
 namespace shows `offline` and tm keeps trying; if its address was rotated or it stopped being
-shared, it stays offline until you `/connect` again with the new address. The `*` namespace lists
+shared, it stays offline until you `/connect` again with the new address. If the other machine
+didn't let this one in, `/connect` says so: show the address there, then connect within 3 minutes. The `*` namespace lists
 only this machine's sessions.
 
 ### Drop namespace

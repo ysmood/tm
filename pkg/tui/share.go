@@ -40,13 +40,19 @@ func (m *Model) showShare() {
 	var items []pickerItem
 	if ns.Shared {
 		items = []pickerItem{
-			{label: "show the address of " + label, text: "show address", payload: shareShow},
-			{label: "rotate the address", text: "rotate address", hint: "cuts everyone off", payload: shareRotate},
+			{
+				label: "show the address of " + label, text: "show address",
+				hint: "lets in one more machine", payload: shareShow,
+			},
+			{
+				label: "rotate the address", text: "rotate address",
+				hint: "shuts out every machine let in", payload: shareRotate,
+			},
 			{label: "stop sharing " + label, text: "stop sharing", hint: "cuts everyone off", payload: shareStop},
 		}
 	} else {
 		items = []pickerItem{{
-			label: "share " + label, text: "share", hint: "anyone with its address can use its shells",
+			label: "share " + label, text: "share", hint: "machines you let in can use its shells",
 			payload: shareStart,
 		}}
 	}
@@ -96,9 +102,9 @@ func (m Model) selectShare(a shareAction) (tea.Model, tea.Cmd) {
 }
 
 // viewAddress shows a shared namespace's address, the one place tm ever shows
-// it. The address is the only credential needed to use the namespace's shells,
-// so the screen says to treat it like a private SSH key. It is broken into
-// lines that fit the box; /connect ignores the breaks a copy picks up.
+// it, and whether the namespace still lets the next machine to connect in —
+// which it does for a few minutes after the address is shown. It is broken
+// into lines that fit the box; /connect ignores the breaks a copy picks up.
 func (m Model) viewAddress() string {
 	th := styles()
 	inner := m.width - boxChrome
@@ -116,12 +122,20 @@ func (m Model) viewAddress() string {
 		addr = addr[n:]
 	}
 
-	b.WriteString("\n")
-	b.WriteString(th.dim.Render("On another machine, run /connect in tm and paste it."))
-	b.WriteString("\n")
-	b.WriteString(th.dim.Render("Anyone with it can use this namespace's shells, as you:"))
-	b.WriteString("\n")
-	b.WriteString(th.dim.Render("keep it like a private SSH key. /share-namespace rotates it."))
+	window := "The window has closed: show the address again to let in another machine."
+	if ns, ok := m.nsByID(m.ns); ok && ns.State == proto.StateLettingIn {
+		window = "The first machine to connect in the next 3 minutes is let in, for good."
+	}
+
+	for _, line := range []string{
+		"On another machine, run /connect in tm and paste it.",
+		window,
+		"Machines let in can use this namespace's shells, as you.",
+		"Keep the address private. Rotating it shuts every machine out.",
+	} {
+		b.WriteString("\n")
+		b.WriteString(th.dim.Render(ansi.Wrap(line, inner, "")))
+	}
 
 	return m.box("tm — share namespace", []string{b.String()}) + "\n" + th.dim.Render("press any key to go back")
 }

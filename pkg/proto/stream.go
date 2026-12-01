@@ -41,6 +41,9 @@ const (
 	ByeRotated = "rotated"
 	// ByeUnshared: the namespace stopped being shared.
 	ByeUnshared = "unshared"
+	// ByeNotLetIn: the machine opening a stream to a shared namespace wasn't let
+	// in — it didn't connect while the namespace was letting one in.
+	ByeNotLetIn = "not let in"
 	// ByeRemoteStopped: the server of the remote namespace a stream was relayed
 	// to stopped. A local server passes it on in place of that server's own
 	// ByeStopping, which would otherwise read as its own.
@@ -213,6 +216,25 @@ func Accept(c *Conn, version int, host string) (Hello, error) {
 	}
 
 	return h, nil
+}
+
+// Refuse reads the Hello that opens a stream on c and answers it with a Bye
+// giving reason, which the opener's Open returns as a ByeError.
+func Refuse(c *Conn, reason string) error {
+	if c.SetReadDeadline(time.Now().Add(HelloTimeout)) {
+		defer c.SetReadDeadline(time.Time{})
+	}
+
+	t, _, err := c.Read()
+	if err != nil {
+		return err
+	}
+
+	if t != MsgHello {
+		return errors.New("proto: stream did not open with a hello")
+	}
+
+	return c.WriteString(MsgBye, reason)
 }
 
 // ReadOK waits for the reply to a stream's opening request: MsgOK, or the

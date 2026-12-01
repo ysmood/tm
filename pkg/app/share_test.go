@@ -91,11 +91,11 @@ func TestShareNamespace(t *testing.T) {
 
 	mark := tm.mark()
 	tm.write("/share" + keyEnter)
-	tm.mustFrom(mark, "anyone with its address")
+	tm.mustFrom(mark, "machines you let in")
 
 	mark = tm.mark()
 	tm.write(keyEnter)
-	tm.mustFrom(mark, "private SSH key")
+	tm.mustFrom(mark, "next 3 minutes")
 
 	tm.write(keyEnter) // back to the menu
 

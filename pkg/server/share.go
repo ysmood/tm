@@ -5,15 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
+	"slices"
 	"time"
 
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/transport"
 )
 
-// shareTimeout bounds how long sharing waits for a namespace's listener to come
-// up: fetching the relay list and picking a region take a moment.
-const shareTimeout = 30 * time.Second
+const (
+	// shareTimeout bounds how long sharing waits for a namespace's listener to
+	// come up: fetching the relay list and picking a region take a moment.
+	shareTimeout = 30 * time.Second
+	// letInWindow is how long a shared namespace lets the next machine in, from
+	// when its address is shown.
+	letInWindow = 3 * time.Minute
+)
+
+// shareSecret is what a shared namespace keeps in its secret file: the keys its
+// address comes from, and the machines it let in, by their public keys.
+type shareSecret struct {
+	transport.Keys
+
+	Clients []string `json:"clients,omitempty"`
+}
 
 // share is one shared namespace's tailcat listener, and the streams that came
 // in through it — what a rotation or an unshare cuts off.
@@ -23,6 +38,10 @@ type share struct {
 	ready chan struct{}
 	t     *transport.Share
 	err   error
+	// sec is what the share keeps on disk, and until when it lets the next
+	// machine in (zero: it doesn't). Both are guarded by Server.mu.
+	sec   *shareSecret
+	until time.Time
 
 	streams map[*proto.Conn]struct{}
 }
@@ -35,8 +54,11 @@ func (sh *share) state() string {
 		return proto.StateStarting
 	}
 
-	if sh.err != nil {
+	switch {
+	case sh.err != nil:
 		return "error: " + sh.err.Error()
+	case time.Now().Before(sh.until):
+		return proto.StateLettingIn
 	}
 
 	return ""
@@ -58,34 +80,34 @@ func (s *Server) startShares() {
 			continue
 		}
 
-		keys, err := s.loadKeys(ns.ID)
-		if err != nil || keys == nil {
+		sec, err := s.loadSecret(ns.ID)
+		if err != nil || sec == nil {
 			log.Printf("namespace %s is shared but has no usable keys: %v", ns.ID, err)
 
 			continue
 		}
 
 		s.mu.Lock()
-		s.startShare(ns.ID, keys)
+		s.startShare(ns.ID, sec)
 		s.mu.Unlock()
 	}
 }
 
-// startShare starts the listener for namespace id with keys, in the
+// startShare starts the listener for namespace id with sec's keys, in the
 // background, and records it. The caller holds s.mu.
-func (s *Server) startShare(id string, keys *transport.Keys) *share {
-	sh := &share{ns: id, ready: make(chan struct{}), streams: map[*proto.Conn]struct{}{}}
+func (s *Server) startShare(id string, sec *shareSecret) *share {
+	sh := &share{ns: id, ready: make(chan struct{}), sec: sec, streams: map[*proto.Conn]struct{}{}}
 	s.shares[id] = sh
-	region := keys.Region
+	region := sec.Region
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), shareTimeout)
 		defer cancel()
 
-		t, err := transport.Listen(ctx, keys, s.topt)
-		if err == nil && keys.Region != region {
+		t, err := transport.Listen(ctx, &sec.Keys, s.topt)
+		if err == nil && sec.Region != region {
 			// The region picked is the address's from now on.
-			err = s.saveKeys(id, keys)
+			err = s.saveSecret(id, sec)
 		}
 
 		s.mu.Lock()
@@ -116,15 +138,96 @@ func (s *Server) startShare(id string, keys *transport.Keys) *share {
 				return
 			}
 
-			go s.serveConn(nc, id)
+			go s.serveShared(sh, nc)
 		}
 	}()
 
 	return sh
 }
 
-// waitShare waits for sh's listener and returns its address.
-func waitShare(sh *share) (string, error) {
+// serveShared serves a stream that came in through sh, if the machine that
+// opened it is let in; otherwise it is refused, saying so.
+func (s *Server) serveShared(sh *share, nc net.Conn) {
+	machine, err := sh.t.Identify(nc)
+	if err != nil {
+		_ = nc.Close()
+
+		return
+	}
+
+	if s.letIn(sh, machine) {
+		s.serveConn(nc, sh.ns)
+
+		return
+	}
+
+	c := proto.NewConn(nc)
+	defer func() { _ = c.Close() }()
+
+	_ = proto.Refuse(c, proto.ByeNotLetIn)
+}
+
+// letIn reports whether the machine with public key peer may use sh's
+// namespace: one let in before may, and so may the first to come while sh lets
+// one in — which is let in for good, and closes the window.
+func (s *Server) letIn(sh *share, peer string) bool {
+	s.mu.Lock()
+	known := slices.Contains(sh.sec.Clients, peer)
+	s.mu.Unlock()
+
+	if known {
+		return true
+	}
+
+	// Holding recordMu, a rotation can't save new keys between the check that
+	// sh is still the namespace's share and the save below.
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
+	s.mu.Lock()
+
+	if slices.Contains(sh.sec.Clients, peer) {
+		s.mu.Unlock()
+
+		return true
+	}
+
+	if s.shares[sh.ns] != sh || !time.Now().Before(sh.until) {
+		s.mu.Unlock()
+
+		return false
+	}
+
+	sh.sec.Clients = append(slices.Clone(sh.sec.Clients), peer)
+	sh.until = time.Time{}
+	sec := *sh.sec
+	s.mu.Unlock()
+
+	if err := s.saveSecret(sh.ns, &sec); err != nil {
+		log.Printf("namespace %s: save the machine let in: %v", sh.ns, err)
+	}
+
+	log.Printf("namespace %s let a machine in", sh.ns)
+	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
+
+	return true
+}
+
+// openWindow has sh let in the next machine to connect, for s.window.
+func (s *Server) openWindow(sh *share) {
+	s.mu.Lock()
+	sh.until = time.Now().Add(s.window)
+	s.mu.Unlock()
+
+	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
+
+	// The state changes again when the window closes.
+	time.AfterFunc(s.window, func() { s.broadcast(proto.Event{Kind: proto.EventNamespaces}) })
+}
+
+// waitShare waits for sh's listener and returns its address, opening the
+// window that lets the next machine in: the address was asked for to be shown.
+func (s *Server) waitShare(sh *share) (string, error) {
 	select {
 	case <-sh.ready:
 	case <-time.After(shareTimeout):
@@ -135,11 +238,14 @@ func waitShare(sh *share) (string, error) {
 		return "", sh.err
 	}
 
+	s.openWindow(sh)
+
 	return sh.t.Addr(), nil
 }
 
 // Share shares local namespace id and returns its address, or just returns the
-// address of one already shared.
+// address of one already shared. Either way, the namespace lets in the next
+// machine to connect, for letInWindow.
 func (s *Server) Share(id string) (string, error) {
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
@@ -169,20 +275,20 @@ func (s *Server) Share(id string) (string, error) {
 		}
 	}
 
-	return waitShare(sh)
+	return s.waitShare(sh)
 }
 
 // newShare marks ns shared and starts its listener, with the keys it kept from
 // an earlier share or new ones.
 func (s *Server) newShare(ns proto.Namespace) (*share, error) {
-	keys, err := s.loadKeys(ns.ID)
+	sec, err := s.loadSecret(ns.ID)
 	if err != nil {
 		return nil, err
 	}
 
-	if keys == nil {
-		keys = transport.NewKeys()
-		if err := s.saveKeys(ns.ID, keys); err != nil {
+	if sec == nil {
+		sec = &shareSecret{Keys: *transport.NewKeys()}
+		if err := s.saveSecret(ns.ID, sec); err != nil {
 			return nil, err
 		}
 	}
@@ -193,7 +299,7 @@ func (s *Server) newShare(ns proto.Namespace) (*share, error) {
 	}
 
 	s.mu.Lock()
-	sh := s.startShare(ns.ID, keys)
+	sh := s.startShare(ns.ID, sec)
 	s.mu.Unlock()
 
 	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
@@ -203,8 +309,8 @@ func (s *Server) newShare(ns proto.Namespace) (*share, error) {
 
 // Rotate gives shared namespace id a new address: new keys, a new listener,
 // and everyone connected through the old one is sent Bye rotated and cut off.
-// Only someone with the new address can connect from now on: this is how access
-// is revoked.
+// The machines let in are forgotten, and only the one to connect next with the
+// new address is let in: this is how access is revoked.
 func (s *Server) Rotate(id string) (string, error) {
 	s.recordMu.Lock()
 	defer s.recordMu.Unlock()
@@ -217,18 +323,18 @@ func (s *Server) Rotate(id string) (string, error) {
 		return "", errors.New("the namespace isn't shared")
 	}
 
-	keys := transport.NewKeys()
-	if err := s.saveKeys(id, keys); err != nil {
+	sec := &shareSecret{Keys: *transport.NewKeys()}
+	if err := s.saveSecret(id, sec); err != nil {
 		return "", err
 	}
 
 	s.mu.Lock()
-	sh := s.startShare(id, keys)
+	sh := s.startShare(id, sec)
 	s.mu.Unlock()
 
 	s.cutOff(old, proto.ByeRotated)
 
-	return waitShare(sh)
+	return s.waitShare(sh)
 }
 
 // Unshare stops sharing namespace id: its listener goes, everyone connected
@@ -322,28 +428,43 @@ func (s *Server) closeShares() {
 	}
 }
 
-// loadKeys reads namespace id's tailcat keys, or nil when it has none.
-func (s *Server) loadKeys(id string) (*transport.Keys, error) {
+// loadSecret reads namespace id's secret file, or nil when it has none.
+func (s *Server) loadSecret(id string) (*shareSecret, error) {
 	data, err := s.core.st.Secret(id)
 	if err != nil || data == nil {
 		return nil, err
 	}
 
-	var keys transport.Keys
-	if err := json.Unmarshal(data, &keys); err != nil {
+	var sec shareSecret
+	if err := json.Unmarshal(data, &sec); err != nil {
 		return nil, err
 	}
 
-	return &keys, nil
+	return &sec, nil
 }
 
-func (s *Server) saveKeys(id string, keys *transport.Keys) error {
-	data, err := json.Marshal(keys)
+func (s *Server) saveSecret(id string, sec *shareSecret) error {
+	data, err := json.Marshal(sec)
 	if err != nil {
 		return err
 	}
 
 	return s.core.st.SaveSecret(id, data)
+}
+
+// shareAddr reports whether addr is the address of a namespace this server
+// shares.
+func (s *Server) shareAddr(addr string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, sh := range s.shares {
+		if sh.t != nil && sh.t.Addr() == addr {
+			return true
+		}
+	}
+
+	return false
 }
 
 // shareState is the state of namespace id's share, for Namespace.State.

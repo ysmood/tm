@@ -241,3 +241,107 @@ func TestUnshare(t *testing.T) {
 	e.E(err)
 	e.Neq(fresh, addr)
 }
+
+// stateOf is the state e's server reports for namespace id.
+func (e *shareEnv) stateOf(id string) string {
+	list, err := e.c.Namespaces()
+	e.E(err)
+
+	for _, ns := range list {
+		if ns.ID == id {
+			return ns.State
+		}
+	}
+
+	return "missing"
+}
+
+// visitAs connects to the namespace shared at addr as the machine with key id,
+// then hangs up — tunnel and all, so the key can be used again — returning
+// what connecting did.
+func (e *shareEnv) visitAs(addr string, id *transport.Identity) error {
+	opt := e.topt
+	opt.Identity = id
+
+	tun := transport.NewTunnel(addr, opt)
+	defer func() { _ = tun.Close() }()
+
+	c, err := client.Connect(func() (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		return tun.Dial(ctx)
+	})
+	if err != nil {
+		return err
+	}
+
+	return c.Close()
+}
+
+// notLetIn checks that err is the refusal of a machine not let in.
+func (e *shareEnv) notLetIn(err error) {
+	e.Helper()
+
+	var bye *proto.ByeError
+	if !errors.As(err, &bye) || bye.Reason != proto.ByeNotLetIn {
+		e.Logf("want a refusal, got: %v", err)
+		e.FailNow()
+	}
+}
+
+// Showing the address lets in the first machine to connect, for good; any other
+// is refused until the address is shown again. Who was let in survives a
+// restart, and rotating the address forgets them all.
+func TestLetInWindow(t *testing.T) {
+	e := setupShare(t)
+	work := e.work()
+
+	one, two, three := transport.NewIdentity(), transport.NewIdentity(), transport.NewIdentity()
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+	e.Eq(e.stateOf(work.ID), proto.StateLettingIn)
+
+	e.E(e.visitAs(addr, one))
+	e.Eq(e.stateOf(work.ID), "") // the window closed behind it
+
+	e.notLetIn(e.visitAs(addr, two))
+	e.E(e.visitAs(addr, one)) // known now, with no window open
+
+	_, err = e.c.ShareNamespace(work.ID) // shown again: one more machine
+	e.E(err)
+	e.E(e.visitAs(addr, two))
+
+	e.restart()
+
+	e.E(e.visitAs(addr, one))
+	e.E(e.visitAs(addr, two))
+	e.notLetIn(e.visitAs(addr, three))
+
+	rotated, err := e.c.RotateNamespace(work.ID)
+	e.E(err)
+
+	e.E(e.visitAs(rotated, three))
+	e.notLetIn(e.visitAs(rotated, one))
+}
+
+// The window closes by itself, after which a machine never seen is refused.
+func TestLetInWindowCloses(t *testing.T) {
+	e := setupShare(t)
+	e.srv.window = 200 * time.Millisecond
+	work := e.work()
+
+	events := e.c.Events()
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+	e.Eq(e.stateOf(work.ID), proto.StateLettingIn)
+
+	for e.stateOf(work.ID) == proto.StateLettingIn {
+		<-events // the server says when the window closed
+	}
+
+	_, err = e.remote(addr)
+	e.notLetIn(err)
+}

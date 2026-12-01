@@ -82,6 +82,19 @@ func TestRemoteNamespace(t *testing.T) {
 	b.True(ok)
 	b.True(ns.IsRemote())
 
+	// b took the turn the address gave: another machine is refused, until the
+	// address is shown again.
+	c := a.second(t)
+
+	_, err = c.c.Connect(addr)
+	c.Has(err.Error(), "didn't let this one in")
+
+	_, err = a.c.ShareNamespace(work.ID)
+	a.E(err)
+
+	_, err = c.c.Connect(addr)
+	c.E(err)
+
 	_, err = b.c.ShareNamespace(work.ID)
 	b.Has(err.Error(), "only a namespace of this machine")
 
