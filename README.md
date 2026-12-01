@@ -15,15 +15,16 @@ machine shows, and it lets your machine in.
 
 ## Installation
 
-Download a prebuilt binary for your machine (Linux or macOS, amd64 or arm64):
+Download a prebuilt binary for your machine (Linux or macOS, amd64 or arm64, or Android arm64 in
+[Termux](https://termux.dev)):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ysmood/tm/main/install.sh | sh
 ```
 
-It installs `tm` into `/usr/local/bin` when that is writable, else `~/.local/bin`; set
-`TM_INSTALL_DIR` to put it elsewhere, or `TM_VERSION` (e.g. `v0.2.0`) to pin a release. The
-download is checked against the release's checksums. Windows builds, and every other release, are on
+It installs `tm` into `/usr/local/bin` when that is writable (in Termux, `$PREFIX/bin`), else
+`~/.local/bin`; set `TM_INSTALL_DIR` to put it elsewhere, or `TM_VERSION` (e.g. `v0.2.0`) to pin a
+release. The download is checked against the release's checksums. Windows builds, and every other release, are on
 the [releases page](https://github.com/ysmood/tm/releases).
 
 Or build it from source:

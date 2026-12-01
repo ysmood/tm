@@ -22,7 +22,14 @@ need() {
 
 detect_os() {
 	case "$(uname -s)" in
-	Linux) echo linux ;;
+	Linux)
+		# Termux: Android's own build, which resolves names the way Android does.
+		if [ "$(uname -o 2>/dev/null)" = Android ]; then
+			echo android
+		else
+			echo linux
+		fi
+		;;
 	Darwin) echo darwin ;;
 	*) fail "unsupported OS: $(uname -s) (download a build from https://github.com/$repo/releases)" ;;
 	esac
@@ -58,9 +65,12 @@ sha256() {
 	fi
 }
 
+# install_dir OS prints where to put the binary.
 install_dir() {
 	if [ -n "${TM_INSTALL_DIR:-}" ]; then
 		echo "$TM_INSTALL_DIR"
+	elif [ "$1" = android ] && [ -w "${PREFIX:-}/bin" ]; then
+		echo "$PREFIX/bin" # Termux's own bin, on its PATH
 	elif [ -w /usr/local/bin ]; then
 		echo /usr/local/bin
 	else
@@ -96,7 +106,7 @@ main() {
 
 	tar -xzf "$tmp/$asset" -C "$tmp" tm
 
-	dir=$(install_dir)
+	dir=$(install_dir "$os")
 	mkdir -p "$dir"
 	# Install through a temporary name and rename it into place, so a tm that is
 	# running keeps its old binary instead of having it overwritten under it.

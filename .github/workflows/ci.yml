@@ -23,6 +23,14 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go build ./...
+      # The Android release (for Termux) builds with cgo against the NDK the
+      # ubuntu runner has installed, as .goreleaser.yaml does; building it here
+      # catches a break before a tag does.
+      - if: runner.os == 'Linux'
+        run: |
+          CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
+            GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
+            go build -tags="$(cat build-tags.txt)" -o /dev/null .
       # The end-to-end tests spawn detached workers and watch what they draw, so a
       # hang is a plausible failure mode; the timeout keeps it from burning an hour.
       - run: go test -race -timeout 10m ./...

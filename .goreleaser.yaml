@@ -17,14 +17,14 @@ builds:
     # of shipping prebuilt ones.
     env:
       - CGO_ENABLED=0
-    flags:
+    flags: &flags
       - -trimpath
       # Leaves out the parts of tailscale.com that tailcat doesn't use, as
       # tailcat's own releases do: about a sixth smaller. build-tags.txt is
       # tailcat's list, copied from its module; refresh it when upgrading
       # tailcat.
       - -tags={{ readFile "build-tags.txt" | trim }}
-    ldflags:
+    ldflags: &ldflags
       - -s -w
       # What `tm version` says, and /upgrade compares with the latest release.
       - -X github.com/ysmood/tm/pkg/upgrade.Version={{ .Tag }}
@@ -34,6 +34,24 @@ builds:
       - windows
     goarch:
       - amd64
+      - arm64
+
+  # Android, for Termux. Go looks names up there only through the system's
+  # resolver, which takes cgo — without it /connect, /share-namespace and
+  # /self-upgrade can't resolve a host — so this build links against Android's
+  # libc with the NDK's compiler, which GitHub's ubuntu runners have installed
+  # at $ANDROID_NDK_HOME. API level 24 is Android 7, the oldest Termux runs on.
+  - id: tm-android
+    main: .
+    binary: tm
+    env:
+      - CGO_ENABLED=1
+      - CC={{ .Env.ANDROID_NDK_HOME }}/toolchains/llvm/prebuilt/{{ .Runtime.Goos }}-x86_64/bin/aarch64-linux-android24-clang
+    flags: *flags
+    ldflags: *ldflags
+    goos:
+      - android
+    goarch:
       - arm64
 
 archives:
