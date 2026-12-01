@@ -534,6 +534,10 @@ func showMenu(api client.API, status string, cur menuState) (tui.Result, []strin
 	_, _ = api.Reap()
 
 	m := tui.New(api).WithOrigin(origin())
+	if svc, err := newService(); err == nil {
+		m = m.WithService(svc)
+	}
+
 	if ns, nsErr := resolveNamespace(api, os.Getenv(config.EnvNamespace)); nsErr != nil {
 		status = nsErr.Error()
 	} else if ns != "" {

@@ -240,3 +240,31 @@ func TestServiceStatus(t *testing.T) {
 	e.tmRun("server", "--detach")
 	e.Has(e.tmRun("service", "status"), "server   running, started by tm")
 }
+
+// /service in the menu does what `tm service` does: its status row reports the
+// home's service, and that the menu's own server runs, started by tm.
+func TestMenuServiceStatus(t *testing.T) {
+	e := setupTM(t)
+
+	tm := e.start()
+	tm.must(menuRow)
+
+	mark := tm.mark()
+	tm.write("/service" + keyEnter)
+	tm.mustFrom(mark, "uninstall")
+
+	mark = tm.mark()
+	tm.write(keyEnter) // the cursor starts on status
+	tm.mustFrom(mark, "tm — service")
+
+	screen := tm.waitScreen(func(v *vt) bool { return strings.Contains(v.visible(), "server   running") })
+	e.Has(screen.visible(), "service  not installed")
+	e.Has(screen.visible(), "server   running, started by tm")
+
+	mark = tm.mark()
+	tm.write(keyEnter) // any key goes back
+	tm.mustFrom(mark, menuRow)
+
+	tm.write(keyCtrlC)
+	tm.waitExit()
+}

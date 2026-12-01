@@ -27,6 +27,7 @@ import (
 	"github.com/ysmood/tm/pkg/attach"
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/proto"
+	"github.com/ysmood/tm/pkg/service"
 )
 
 // Origin is where the client running the menu was started: the directory,
@@ -105,6 +106,7 @@ const (
 	cmdShareNamespace
 	cmdConnect
 	cmdStatus
+	cmdService
 	cmdHelp
 )
 
@@ -136,6 +138,7 @@ var palette = []paletteCmd{
 	{cmdShareNamespace, "/share-namespace", "", ""},
 	{cmdConnect, "/connect", "", ""},
 	{cmdStatus, "/status", "", ""},
+	{cmdService, "/service", "", ""},
 	{cmdHelp, "/help", "", ""},
 }
 
@@ -194,6 +197,7 @@ const (
 	modeHelp                // the detailed help screen (/help command)
 	modeStatus              // the session overview (/status command)
 	modeAddress             // a shared namespace's address (/share-namespace)
+	modeService             // what a /service action did
 )
 
 // pickPurpose says what the active picker selects, so Enter dispatches correctly.
@@ -209,6 +213,7 @@ const (
 	pickDropNamespace
 	pickRenameNamespace
 	pickShare
+	pickService
 )
 
 type inputPurpose int
@@ -282,6 +287,14 @@ type Model struct {
 
 	// address is the shared namespace address the address screen shows.
 	address string
+
+	// svc is the login service /service manages, nil when there is none. The
+	// action it last ran, and what that said, are what the service screen
+	// shows; serviceBusy is set while the action runs.
+	svc           Service
+	serviceAction service.Action
+	serviceLines  []string
+	serviceBusy   bool
 
 	status string
 	quit   bool
@@ -699,6 +712,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case eventMsg:
 		return m.onEvent(msg)
+	case serviceDone:
+		return m.onServiceDone(msg)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			m.quit = true
@@ -711,7 +726,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updatePick(msg)
 		case modeInput:
 			return m.updateInput(msg)
-		case modeHelp, modeStatus, modeAddress:
+		case modeHelp, modeStatus, modeAddress, modeService:
 			// Any key dismisses the help or status screen back to the main menu.
 			m.showMenu()
 
@@ -889,6 +904,10 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 		if a, ok := it.payload.(shareAction); ok {
 			return m.selectShare(a)
 		}
+	case pickService:
+		if a, ok := it.payload.(service.Action); ok {
+			return m.selectService(a)
+		}
 	case pickRenameNamespace:
 		if p, ok := it.payload.(nsPayload); ok {
 			m.pendingID, m.pendingName = p.id, p.label
@@ -913,7 +932,7 @@ func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 		return m.clearHistory(p)
 	case pickHistory:
 		return m.viewHistory(p)
-	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace, pickShare:
+	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace, pickShare, pickService:
 		// Not session choosers; selectPicked never routes them here.
 	}
 
@@ -990,6 +1009,8 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 		m.selectNamespaceCmd(p.cmdID)
 	case cmdStatus:
 		m.showStatus()
+	case cmdService:
+		m.showService()
 	case cmdHelp:
 		m.mode = modeHelp
 	}
@@ -1304,6 +1325,8 @@ func (m Model) View() tea.View {
 		content = m.viewStatus(time.Now())
 	case modeAddress:
 		content = m.viewAddress()
+	case modeService:
+		content = m.viewService()
 	}
 
 	return tea.View{Content: content, AltScreen: false}
@@ -1459,6 +1482,7 @@ func (m Model) viewHelp() string {
 		{"/share-namespace", "share this namespace with another machine, rotate its address, or stop"},
 		{"/connect", "add a namespace another machine shared, from its address"},
 		{"/status", "show how many sessions run and how much disk they use"},
+		{"/service", "start the server at login, stop doing so, or see whether it does"},
 		{"/help", "show this help"},
 	})
 

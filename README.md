@@ -87,6 +87,8 @@ tm service            # is it installed, and is the server running?
 tm service uninstall  # stop starting it at login
 ```
 
+The menu's `/service` command does the same (see [Start the server at login](#start-the-server-at-login)).
+
 It uses what the system has for that:
 
 | OS      | Service manager | What `tm service install` adds                                      |
@@ -327,6 +329,18 @@ Below that, each session in the current namespace is listed with its background 
 long it has been up, and how much disk its directory takes — mostly its history log, so this is
 where to look before reaching for `/clear-history`. The session you are inside is marked
 `current`; in the `*` namespace every session is listed, with its namespace.
+
+Any key returns to the menu.
+
+### Start the server at login
+
+The command is `/service`. You just type words like `service`, `sv`, `/se`, etc. and hit enter.
+
+Pick what to do: `status` says whether the service is installed and whether the server runs,
+`install` has the server start at login (and starts it), and `uninstall` stops that; your sessions
+keep running. The rows say whether the service is installed, or out of date. The cursor starts on
+`status`, so an Enter typed out of habit changes nothing. It is `tm service` in the menu: see
+[Server](#server) for how each system runs it.
 
 Any key returns to the menu.
 
