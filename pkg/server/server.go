@@ -161,17 +161,23 @@ func (s *Server) Stop() {
 
 	s.stopping = true
 
-	conns := make([]*proto.Conn, 0, len(s.streams)+len(s.workers))
+	streams := make([]*proto.Conn, 0, len(s.streams))
 	for c := range s.streams {
-		conns = append(conns, c)
+		streams = append(streams, c)
 	}
 
+	workers := make([]*proto.Conn, 0, len(s.workers))
 	for _, c := range s.workers {
-		conns = append(conns, c)
+		workers = append(workers, c)
 	}
 	s.mu.Unlock()
 
-	sayBye(conns, proto.ByeStopping)
+	var wg sync.WaitGroup
+
+	wg.Go(func() { s.byeAndDrain(streams, proto.ByeStopping) })
+	wg.Go(func() { sayBye(workers, proto.ByeStopping) })
+	wg.Wait()
+
 	s.closeShares()
 	s.closeRemotes()
 	close(s.stopped)
@@ -183,6 +189,16 @@ const byeGrace = time.Second
 
 // sayBye sends a Bye with reason on every one of conns, then closes them.
 func sayBye(conns []*proto.Conn, reason string) {
+	writeBye(conns, reason)
+
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// writeBye sends a Bye with reason on every one of conns, waiting at most
+// byeGrace for the writes.
+func writeBye(conns []*proto.Conn, reason string) {
 	var wg sync.WaitGroup
 
 	for _, c := range conns {
@@ -199,6 +215,35 @@ func sayBye(conns []*proto.Conn, reason string) {
 	select {
 	case <-sent:
 	case <-time.After(byeGrace):
+	}
+}
+
+// drainGrace bounds how long byeAndDrain waits for peers to hang up.
+const drainGrace = 3 * time.Second
+
+// byeAndDrain sends a Bye with reason on every one of the client streams
+// conns, then waits — at most drainGrace — for their clients, which hang up on
+// a Bye, to do so before closing what is left. A stream over tailcat needs the
+// wait: a write only hands the Bye to tailcat's own network stack, and shutting
+// that down at once — as unsharing does — loses it on a slow link.
+func (s *Server) byeAndDrain(conns []*proto.Conn, reason string) {
+	writeBye(conns, reason)
+
+	open := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		for _, c := range conns {
+			if _, ok := s.streams[c]; ok {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	for deadline := time.Now().Add(drainGrace); open() && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	for _, c := range conns {

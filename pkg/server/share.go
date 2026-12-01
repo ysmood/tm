@@ -316,7 +316,7 @@ func (s *Server) cutOff(sh *share, reason string) {
 			sh.t.StopAccepting()
 		}
 
-		sayBye(conns, reason)
+		s.byeAndDrain(conns, reason)
 
 		if sh.t != nil {
 			_ = sh.t.Close()

@@ -197,7 +197,9 @@ func (c *Client) lost() {
 }
 
 // push delivers ev to the events channel without blocking: one pending event is
-// all a refetch needs.
+// all a refetch needs, so a change event finding one pending is dropped. A Bye
+// never is: it replaces the pending event, as it ends the stream and whoever
+// reads the events must learn why.
 func (c *Client) push(ev proto.Event) {
 	c.mu.Lock()
 	ch := c.events
@@ -207,9 +209,21 @@ func (c *Client) push(ev proto.Event) {
 		return
 	}
 
-	select {
-	case ch <- ev:
-	default:
+	for {
+		select {
+		case ch <- ev:
+			return
+		default:
+		}
+
+		if ev.Kind != proto.EventBye {
+			return
+		}
+
+		select {
+		case <-ch:
+		default:
+		}
 	}
 }
 

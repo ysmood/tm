@@ -157,6 +157,25 @@ func TestSharedAddressSurvivesRestart(t *testing.T) {
 	e.E(r.Close())
 }
 
+// waitBye waits for the Bye among events, skipping the change events that may
+// come first — the namespace's own, as it stops being shared.
+func waitBye(g got.G, events <-chan proto.Event) proto.Event {
+	g.Helper()
+
+	timeout := time.After(10 * time.Second)
+
+	for {
+		select {
+		case ev := <-events:
+			if ev.Kind == proto.EventBye {
+				return ev
+			}
+		case <-timeout:
+			g.Fatal("no Bye")
+		}
+	}
+}
+
 // Rotating gives a new address and cuts off everyone connected with the old
 // one: they are told why.
 func TestRotateCutsOffClients(t *testing.T) {
@@ -178,13 +197,7 @@ func TestRotateCutsOffClients(t *testing.T) {
 	e.E(err)
 	e.Neq(rotated, addr)
 
-	select {
-	case ev := <-events:
-		e.Eq(ev.Kind, proto.EventBye)
-		e.Eq(ev.Reason, proto.ByeRotated)
-	case <-time.After(10 * time.Second):
-		e.Fail()
-	}
+	e.Eq(waitBye(e.G, events).Reason, proto.ByeRotated)
 
 	nr, err := e.remote(rotated)
 	e.E(err)
@@ -210,12 +223,7 @@ func TestUnshare(t *testing.T) {
 
 	e.E(e.c.UnshareNamespace(work.ID))
 
-	select {
-	case ev := <-events:
-		e.Eq(ev.Reason, proto.ByeUnshared)
-	case <-time.After(10 * time.Second):
-		e.Fail()
-	}
+	e.Eq(waitBye(e.G, events).Reason, proto.ByeUnshared)
 
 	_, err = r.Namespaces()
 
