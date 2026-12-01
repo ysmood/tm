@@ -118,6 +118,9 @@ type paletteCmd struct {
 	// beside the label. Both are empty for commands with no shortcut.
 	key  string
 	hint string
+	// brief is what the command does, in a few words, shown dimmed after its
+	// label; /help says more.
+	brief string
 }
 
 // palette holds the fixed commands. The /labels are fuzzy-matched like
@@ -125,22 +128,33 @@ type paletteCmd struct {
 // surfaces it — "ds" finds /detach-session, "un" finds /use-namespace. Some
 // also carry a direct shortcut (see cmdForKey), shown dimmed beside the label.
 var palette = []paletteCmd{
-	{cmdNewSession, "/new-session", "ctrl+t", "Ctrl-T"},
-	{cmdRenameSession, "/rename-session", "", ""},
-	{cmdKillSession, "/kill-session", "", ""},
-	{cmdHistory, "/history", "", ""},
-	{cmdClearHistory, "/clear-history", "", ""},
-	{cmdDetachSession, "/detach-session", "ctrl+\\", "Ctrl-\\"},
-	{cmdExit, "/exit", "", ""},
-	{cmdUseNamespace, "/use-namespace", "ctrl+g", "Ctrl-G"},
-	{cmdDropNamespace, "/drop-namespace", "", ""},
-	{cmdRenameNamespace, "/rename-namespace", "", ""},
-	{cmdShareNamespace, "/share-namespace", "", ""},
-	{cmdConnect, "/connect", "", ""},
-	{cmdStatus, "/status", "", ""},
-	{cmdService, "/service", "", ""},
-	{cmdHelp, "/help", "", ""},
+	{cmdNewSession, "/new-session", "ctrl+t", "Ctrl-T", "start a new session"},
+	{cmdRenameSession, "/rename-session", "", "", "rename a session"},
+	{cmdKillSession, "/kill-session", "", "", "end a session and delete it"},
+	{cmdHistory, "/history", "", "", "page a session's scrollback in less"},
+	{cmdClearHistory, "/clear-history", "", "", "wipe a session's scrollback"},
+	{cmdDetachSession, "/detach-session", "ctrl+\\", "Ctrl-\\", "back to the menu; the session keeps running"},
+	{cmdExit, "/exit", "", "", "leave tm; sessions keep running"},
+	{cmdUseNamespace, "/use-namespace", "ctrl+g", "Ctrl-G", "switch to a namespace, or create one"},
+	{cmdDropNamespace, "/drop-namespace", "", "", "delete a namespace"},
+	{cmdRenameNamespace, "/rename-namespace", "", "", "rename a namespace"},
+	{cmdShareNamespace, "/share-namespace", "", "", "share this namespace with another machine"},
+	{cmdConnect, "/connect", "", "", "add a namespace another machine shared"},
+	{cmdStatus, "/status", "", "", "sessions, disk use and the server"},
+	{cmdService, "/service", "", "", "start the server at login"},
+	{cmdHelp, "/help", "", "", "keys and commands"},
 }
+
+// paletteWidth is the widest command label, which every command's brief
+// description lines up after.
+var paletteWidth = sync.OnceValue(func() int {
+	w := 0
+	for _, c := range palette {
+		w = max(w, lipgloss.Width(c.label))
+	}
+
+	return w
+})
 
 // cmdForKey maps a key press to the palette command it triggers directly, if
 // any. It backs the main-menu shortcuts (see updatePick), so a key like Ctrl-\
@@ -510,10 +524,13 @@ func (m *Model) menuItems() []pickerItem {
 		}
 
 		item := pickerItem{
-			label:   c.label,
-			isCmd:   true,
-			hint:    c.hint,
-			payload: menuPayload{isCmd: true, cmdID: c.id},
+			label:      c.label,
+			isCmd:      true,
+			hint:       c.hint,
+			desc:       c.brief,
+			brief:      true,
+			labelWidth: paletteWidth(),
+			payload:    menuPayload{isCmd: true, cmdID: c.id},
 		}
 		// /exit's keys, top level only (esc resumes the session when the menu is
 		// open over one). Ctrl-\ always leaves — with no session to detach from it

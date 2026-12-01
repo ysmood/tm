@@ -15,15 +15,23 @@ import (
 // defaults to label). isCmd marks a /command action (rather than a
 // session or namespace name) so the delegate colors it apart. hint is an
 // optional shortcut label (e.g. "Ctrl-T") the delegate renders dimmed at the
-// row's right edge. desc is optional secondary text (a session's directory)
-// the delegate renders dimmed right after the label. payload carries whatever
-// the caller needs when the row is chosen.
+// row's right edge. desc is optional secondary text the delegate renders
+// dimmed right after the label: a session's directory, or — with brief set —
+// a brief description of what the row does. payload carries whatever the
+// caller needs when the row is chosen.
 type pickerItem struct {
 	label string
 	text  string
 	isCmd bool
 	hint  string
 	desc  string
+	// brief marks desc as a description rather than a path: it is drawn in the
+	// faint dim style, and cut at its end when it doesn't fit, where a path
+	// keeps its end.
+	brief bool
+	// labelWidth is the cells the label is padded to before its desc, so the
+	// descs of rows that share it line up in a column; 0 doesn't pad.
+	labelWidth int
 	// hintFn, when set, recomputes hint from the current filter query on every
 	// refilter, so a row's shortcut hint can react to what is typed (see the
 	// /exit row in menuItems).
@@ -93,21 +101,20 @@ func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Ite
 
 	// The desc follows the label, dimmed like a secondary column on every row
 	// (selected or not), so the label stays what the eye lands on. It gets only
-	// the room left after the label and any hint, cut from the left so a long
-	// path keeps its most specific end ("…/crustdata/crustdata").
+	// the room left after the label and any hint. A path is cut from the left so
+	// it keeps its most specific end ("…/crustdata/crustdata"); a brief
+	// description is cut at its end, and drawn fainter than a path.
 	if a.desc != "" {
 		room := m.Width() - lipgloss.Width(row) - len(descGap)
 		if a.hint != "" {
 			room -= lipgloss.Width(a.hint) + 1
 		}
 
-		if room >= minDesc {
-			desc := a.desc
-			if over := lipgloss.Width(desc) - room; over > 0 {
-				desc = ansi.TruncateLeft(desc, over+1, "…")
-			}
+		pad := max(0, a.labelWidth-lipgloss.Width(a.label))
+		room -= pad
 
-			row += descGap + th.desc.Render(desc)
+		if room >= minDesc {
+			row += strings.Repeat(" ", pad) + descGap + a.renderDesc(room)
 		}
 	}
 
@@ -128,6 +135,22 @@ func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Ite
 	}
 
 	_, _ = io.WriteString(w, row)
+}
+
+// renderDesc draws the row's desc in room cells (see Render).
+func (it pickerItem) renderDesc(room int) string {
+	th := styles()
+	desc := it.desc
+
+	if it.brief {
+		return th.dim.Render(ansi.Truncate(desc, room, "…"))
+	}
+
+	if over := lipgloss.Width(desc) - room; over > 0 {
+		desc = ansi.TruncateLeft(desc, over+1, "…")
+	}
+
+	return th.desc.Render(desc)
 }
 
 // pickerAction is what a key press resolved to.

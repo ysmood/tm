@@ -150,15 +150,15 @@ func TestHomesShareRuntime(t *testing.T) {
 	a := setupTM(t)
 	b := a.otherHome()
 
-	a.spawn("one")
-	b.spawn("two")
+	a.spawn("alpha")
+	b.spawn("bravo")
 
 	a.Neq(a.serverPID(), b.serverPID())
 
 	tm := b.start()
-	tm.must("two")
+	tm.must("bravo")
 	tm.quiet()
-	a.False(strings.Contains(tm.screen().visible(), "one"))
+	a.False(strings.Contains(tm.screen().visible(), "alpha"))
 
 	tm.write(keyCtrlC)
 	tm.waitExit()

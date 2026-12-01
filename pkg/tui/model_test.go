@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/proto"
@@ -862,6 +863,32 @@ func TestModelShortcutHintsRendered(t *testing.T) {
 	in := send(New(newAPI(newStore(g, t))).WithCurrentSession("", curID, curName),
 		tea.WindowSizeMsg{Width: 80, Height: 24})
 	g.Has(in.View().Content, "Ctrl-\\") // /detach-session
+}
+
+// Every command row says what it does after its name, dimmed, the
+// descriptions lined up in a column whatever the name's length.
+func TestModelCommandBriefs(t *testing.T) {
+	g := got.T(t)
+	m := send(New(newAPI(newStore(g, t))), tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	v := m.View().Content
+	dim := styles().dim
+
+	g.Has(v, dim.Render("start a new session"))
+	g.Has(v, dim.Render("rename a namespace"))
+
+	plain := ansi.Strip(v)
+	col := func(label, brief string) int {
+		row := rowOf(g, plain, label)
+
+		return strings.Index(row, brief) - strings.Index(row, label)
+	}
+
+	g.Eq(col("/new-session", "start a new session"), col("/rename-namespace", "rename a namespace"))
+
+	// The description isn't matched: typing words of it surfaces nothing.
+	m = typeStr(m, "scrollback")
+	g.Len(m.pick.list.Items(), 0)
 }
 
 // The focused row's shortcut highlights with the row: its hint renders in the

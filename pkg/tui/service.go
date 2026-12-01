@@ -72,10 +72,7 @@ func (m *Model) showService() {
 	}
 
 	items := []pickerItem{
-		{
-			label: "status", desc: "is it installed, and is the server running?",
-			payload: service.ActionStatus,
-		},
+		{label: "status", desc: "is it installed, and is the server running?", payload: service.ActionStatus},
 		{
 			label: "install", desc: "start the server at login, with " + m.svc.Manager(),
 			hint: installHint, payload: service.ActionInstall,
@@ -84,6 +81,10 @@ func (m *Model) showService() {
 			label: "uninstall", desc: "stop starting the server at login; sessions keep running",
 			hint: uninstallHint, payload: service.ActionUninstall,
 		},
+	}
+
+	for i := range items {
+		items[i].brief, items[i].labelWidth = true, len("uninstall")
 	}
 
 	m.mode = modePick
