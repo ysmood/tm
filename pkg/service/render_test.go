@@ -1,6 +1,7 @@
 package service
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -113,10 +114,21 @@ func TestSystemdUnit(t *testing.T) {
 	g.Has(unit, "Restart=on-failure\n")
 	g.Has(unit, "WantedBy=default.target\n")
 
+	// Verifying needs systemd-analyze, and a user runtime directory for it to
+	// start a user manager in.
 	analyze, err := exec.LookPath("systemd-analyze")
-	if err != nil {
+	if err != nil || os.Getenv("XDG_RUNTIME_DIR") == "" {
 		return
 	}
+
+	// systemd-analyze checks the binary is there, at the path the unit's
+	// escaping gives back.
+	dir := filepath.Join(t.TempDir(), "50% bin")
+	g.E(os.MkdirAll(dir, 0o755))
+
+	s.Exe = filepath.Join(dir, "tm")
+	g.E(os.WriteFile(s.Exe, []byte("#!/bin/sh\n"), 0o755)) //nolint:gosec // an executable stand-in
+	unit = s.systemdUnit()
 
 	path := filepath.Join(t.TempDir(), s.Name+".service")
 	g.E(s.installFile(path, unit))

@@ -76,8 +76,8 @@ func TestConnectRemoteNamespace(t *testing.T) {
 
 	mark = tm.mark()
 	tm.write(addr + keyEnter)
-	tm.mustFrom(mark, "connected to")
-	tm.mustFrom(mark, "aaa") // the remote session, listed once its list arrives
+	tm.mustFromRemote(mark, "connected to")
+	tm.mustFromRemote(mark, "aaa") // the remote session, listed once its list arrives
 
 	tm.enter("aaa")
 	tm.must(testPrompt)

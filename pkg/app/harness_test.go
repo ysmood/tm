@@ -60,6 +60,11 @@ const (
 	// things work.
 	waitTimeout = 15 * time.Second
 
+	// remoteTimeout bounds a wait that crosses tailcat — connecting to a
+	// namespace another server shares — which sets up a tunnel through the relay,
+	// slower than anything local on a loaded machine.
+	remoteTimeout = 45 * time.Second
+
 	// exitTimeout bounds waiting for tm to leave. Shorter than waitTimeout so a
 	// regression that fails to exit fails the test instead of hanging it.
 	exitTimeout = 10 * time.Second
@@ -216,6 +221,7 @@ func newEnv(g got.G, paths config.Paths) *tmEnv {
 	g.E(err)
 
 	e := &tmEnv{G: g, paths: paths, st: store.New(paths), bin: bin, env: childEnv(paths)}
+	e.logServerOnFailure()
 	e.stopServer()
 	e.killLeftoverWorkers()
 
@@ -236,6 +242,29 @@ func childEnv(p config.Paths) []string {
 		config.EnvHome+"="+p.Home,
 		config.EnvRuntime+"="+p.Runtime,
 	)
+}
+
+// logServerOnFailure registers a cleanup that prints the end of the server's
+// log when the test failed: what the server — and tailcat under it — did is
+// otherwise lost with the test's home. Registered first, it runs last, once
+// the server is stopped and its log complete.
+func (e *tmEnv) logServerOnFailure() {
+	e.Cleanup(func() {
+		if !e.Failed() {
+			return
+		}
+
+		b, err := os.ReadFile(e.paths.ServerLog())
+		if err != nil {
+			return
+		}
+
+		if len(b) > 16<<10 {
+			b = b[len(b)-16<<10:]
+		}
+
+		e.Logf("server log of %s:\n%s", e.paths.Home, b)
+	})
 }
 
 // killLeftoverWorkers registers a cleanup that kills the workers of any sessions
@@ -441,6 +470,14 @@ func (tm *term) mustFrom(mark int, want string) {
 	tm.Helper()
 	tm.Desc("never saw a fresh %q; output since the mark: %q", want, tm.since(mark)).
 		True(waitFor(tm.out, mark, want, waitTimeout))
+}
+
+// mustFromRemote is mustFrom for output that waits on tailcat (see
+// remoteTimeout).
+func (tm *term) mustFromRemote(mark int, want string) {
+	tm.Helper()
+	tm.Desc("never saw a fresh %q; output since the mark: %q", want, tm.since(mark)).
+		True(waitFor(tm.out, mark, want, remoteTimeout))
 }
 
 // run types a command into the attached session's shell and waits for the
