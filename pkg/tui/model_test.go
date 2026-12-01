@@ -1075,13 +1075,26 @@ func TestModelShareNamespace(t *testing.T) {
 	g.Eq(m.pickFor, pickShare)
 	g.Len(m.pick.all, 1) // not shared yet: only "share"
 
-	m = send(m, keyEnterMsg)
-	g.Eq(m.mode, modeAddress)
-	g.Has(m.View().Content, "the-address")
-	g.Has(m.View().Content, "Keep the address private")
-
-	m = send(m, keyEnterMsg) // any key goes back
+	next, cmd := m.Update(keyEnterMsg)
+	m = next.(Model)
+	g.Eq(m.address, "the-address")
+	g.NotNil(cmd) // the address page, run with the terminal to itself
 	g.Eq(m.mode, modePick)
+	g.Eq(m.pickFor, pickMenu) // where it returns to
+
+	// The page shows the address alone on its line, to copy as it is, in the
+	// alternate screen; any key closes it.
+	var out strings.Builder
+
+	page := m.addressPage(m.address)
+	page.SetStdin(strings.NewReader("q"))
+	page.SetStdout(&out)
+	g.E(page.Run())
+	g.Has(out.String(), "\r\n\r\nthe-address\r\n\r\n")
+	g.Has(out.String(), "\x1b[?1049h")
+	g.Has(out.String(), "Keep the address private")
+	g.Has(out.String(), "The window has closed") // the fake namespace lets no machine in
+	g.False(strings.Contains(out.String(), "│"))
 
 	ns, err := st.GetNamespace(nsDefault)
 	g.E(err)
@@ -1093,7 +1106,7 @@ func TestModelShareNamespace(t *testing.T) {
 	g.Len(m.pick.all, 3) // show, rotate, stop
 
 	m = send(send(m, keyDownMsg), keyEnterMsg) // rotate
-	g.Has(m.View().Content, "a-new-address")
+	g.Eq(m.address, "a-new-address")
 
 	// The "*" view is no namespace to share.
 	all := send(typeStr(New(newAPI(st)).WithNamespace(proto.AllNamespaces), "/share"), keyEnterMsg)

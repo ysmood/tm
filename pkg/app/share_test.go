@@ -97,10 +97,18 @@ func TestShareNamespace(t *testing.T) {
 	tm.write(keyEnter)
 	tm.mustFrom(mark, "next 3 minutes")
 
+	page := tm.since(mark)
+
+	mark = tm.mark()
 	tm.write(keyEnter) // back to the menu
+	tm.mustFrom(mark, "base")
 
 	addr, err := e.client().ShareNamespace(e.ns) // the same address, shown again
 	e.E(err)
+
+	// The page wrote the address whole, on a line of its own, for the terminal
+	// to wrap: selecting it copies nothing else.
+	e.Has(page, "\r\n"+addr+"\r\n")
 
 	remote := e.remoteClient(addr, opt)
 

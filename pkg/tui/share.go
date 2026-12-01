@@ -1,11 +1,15 @@
 package tui
 
 import (
+	"io"
+	"os"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/proto"
+	"golang.org/x/term"
 )
 
 // shareAction is a row of the /share-namespace chooser.
@@ -63,7 +67,8 @@ func (m *Model) showShare() {
 }
 
 // selectShare carries out a row of the /share-namespace chooser. Sharing,
-// showing and rotating end on the address screen; stopping returns to the menu.
+// showing and rotating show the address on a page of its own (see
+// addressPage), then return to the menu; stopping returns to it at once.
 func (m Model) selectShare(a shareAction) (tea.Model, tea.Cmd) {
 	var (
 		addr string
@@ -88,56 +93,151 @@ func (m Model) selectShare(a shareAction) (tea.Model, tea.Cmd) {
 		m.status = err.Error()
 	}
 
-	if addr == "" {
-		m.showMenu()
+	m.showMenu()
 
+	if addr == "" {
 		return m, nil
 	}
 
 	m.address = addr
-	m.mode = modeAddress
+	m.namespaces()
+
+	return m, tea.Exec(m.addressPage(addr), func(err error) tea.Msg { return addressDone{err} })
+}
+
+// addressDone is the address page closing; err is why it couldn't show.
+type addressDone struct{ err error }
+
+// onAddressDone is back on the menu from the address page.
+func (m Model) onAddressDone(msg addressDone) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.status = "show the address: " + msg.err.Error()
+	}
+
 	m.namespaces()
 
 	return m, nil
 }
 
-// viewAddress shows a shared namespace's address, the one place tm ever shows
-// it, and whether the namespace still lets the next machine to connect in —
-// which it does for a few minutes after the address is shown. It is broken
-// into lines that fit the box; /connect ignores the breaks a copy picks up.
-func (m Model) viewAddress() string {
-	th := styles()
-	inner := m.width - boxChrome
+// addressPage is the page that shows the address of the namespace the menu is
+// in, addr, which updates whether the namespace still lets a machine in.
+func (m Model) addressPage(addr string) *addressPage {
+	api, ns := m.api, m.ns
 
-	var b strings.Builder
+	return &addressPage{
+		label: m.nsLabel(ns),
+		addr:  addr,
+		window: func() string {
+			list, err := api.Namespaces()
+			if err == nil {
+				for _, n := range list {
+					if n.ID == ns && n.State == proto.StateLettingIn {
+						return "The first machine to connect in the next 3 minutes is let in, for good."
+					}
+				}
+			}
 
-	b.WriteString(th.session.Render("Address of " + m.nsLabel(m.ns)))
-	b.WriteString("\n")
+			return "The window has closed: show the address again to let in another machine."
+		},
+	}
+}
 
-	for addr := m.address; addr != ""; {
-		n := min(len(addr), inner)
-		b.WriteString(addr[:n])
-		b.WriteString("\n")
+// addressPage shows a shared namespace's address — the one place tm ever shows
+// it — on a page of its own, which the menu runs with the terminal to itself
+// (see tea.Exec). The address is one plain line the terminal wraps by itself,
+// with nothing around it, so dragging over it or triple-clicking it copies the
+// address and nothing else. The page is drawn in the alternate screen, as a
+// pager's is, so the address doesn't stay in the scrollback; and it says
+// whether the namespace still lets a machine in, as that changes.
+type addressPage struct {
+	label, addr string
+	// window says whether the namespace lets a machine in now.
+	window func() string
 
-		addr = addr[n:]
+	in  io.Reader
+	out io.Writer
+}
+
+func (p *addressPage) SetStdin(r io.Reader)  { p.in = r }
+func (p *addressPage) SetStdout(w io.Writer) { p.out = w }
+func (p *addressPage) SetStderr(io.Writer)   {}
+
+// pageRefresh is how often the address page checks on the window, and on the
+// terminal's size.
+const pageRefresh = time.Second
+
+// Run shows the page until a key is pressed.
+func (p *addressPage) Run() error {
+	fd := -1
+
+	if f, ok := p.in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		fd = int(f.Fd())
+
+		old, err := term.MakeRaw(fd)
+		if err != nil {
+			return err
+		}
+
+		defer func() { _ = term.Restore(fd, old) }()
 	}
 
-	window := "The window has closed: show the address again to let in another machine."
-	if ns, ok := m.nsByID(m.ns); ok && ns.State == proto.StateLettingIn {
-		window = "The first machine to connect in the next 3 minutes is let in, for good."
+	_, _ = io.WriteString(p.out, ansi.SetModeAltScreenSaveCursor+ansi.HideCursor)
+	defer func() { _, _ = io.WriteString(p.out, ansi.ShowCursor+ansi.ResetModeAltScreenSaveCursor) }()
+
+	key := make(chan struct{})
+
+	go func() {
+		_, _ = p.in.Read(make([]byte, 64))
+
+		close(key)
+	}()
+
+	size := func() int {
+		if fd < 0 {
+			return 0
+		}
+
+		w, _, _ := term.GetSize(fd)
+
+		return w
 	}
 
-	for _, line := range []string{
+	window, width := p.window(), size()
+	p.draw(window)
+
+	tick := time.NewTicker(pageRefresh)
+	defer tick.Stop()
+
+	for {
+		select {
+		case <-key:
+			return nil
+		case <-tick.C:
+			// A terminal resized redraws wrapped lines its own way: draw again.
+			if w, wd := p.window(), size(); w != window || wd != width {
+				window, width = w, wd
+				p.draw(window)
+			}
+		}
+	}
+}
+
+// draw paints the page: the address alone on its line, between blank ones.
+func (p *addressPage) draw(window string) {
+	lines := []string{
+		"Address of " + p.label + ":",
+		"",
+		p.addr,
+		"",
 		"On another machine, run /connect in tm and paste it.",
 		window,
 		"Machines let in can use this namespace's shells, as you.",
 		"Keep the address private. Rotating it shuts every machine out.",
-	} {
-		b.WriteString("\n")
-		b.WriteString(th.dim.Render(ansi.Wrap(line, inner, "")))
+		"",
+		"Press any key to go back.",
 	}
 
-	return m.box("tm — share namespace", []string{b.String()}) + "\n" + th.dim.Render("press any key to go back")
+	_, _ = io.WriteString(p.out, ansi.CursorHomePosition+ansi.EraseEntireScreen+strings.Join(lines, "\r\n"))
 }
 
 // nsByID finds a namespace among those the menu last fetched.

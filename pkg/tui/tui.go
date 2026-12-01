@@ -218,7 +218,6 @@ const (
 	modeInput               // a free-text prompt
 	modeHelp                // the detailed help screen (/help command)
 	modeStatus              // the session overview (/status command)
-	modeAddress             // a shared namespace's address (/share-namespace)
 	modeService             // what a /service action did
 	modeUpgrade             // what /self-upgrade did, or that it is running
 )
@@ -308,7 +307,7 @@ type Model struct {
 	// stats is what the /status screen shows, snapshotted when it opens.
 	stats stats
 
-	// address is the shared namespace address the address screen shows.
+	// address is the shared namespace address the address page last showed.
 	address string
 
 	// svc is the login service /service manages, nil when there is none. The
@@ -754,6 +753,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onUpgradeDone(msg)
 	case connectDone:
 		return m.onConnectDone(msg)
+	case addressDone:
+		return m.onAddressDone(msg)
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			m.quit = true
@@ -766,7 +767,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updatePick(msg)
 		case modeInput:
 			return m.updateInput(msg)
-		case modeHelp, modeStatus, modeAddress, modeService:
+		case modeHelp, modeStatus, modeService:
 			// Any key dismisses the help or status screen back to the main menu.
 			m.showMenu()
 
@@ -1421,8 +1422,6 @@ func (m Model) View() tea.View {
 		content = m.viewHelp()
 	case modeStatus:
 		content = m.viewStatus(time.Now())
-	case modeAddress:
-		content = m.viewAddress()
 	case modeService:
 		content = m.viewService()
 	case modeUpgrade:

@@ -302,7 +302,9 @@ let in for good, and the screen says once that window has closed. To let in anot
 the address again. Any other machine is refused, and its tm doesn't keep trying, so a copy of the
 address that went astray can't wait for the next window. **Machines let in can use the namespace's
 shells, as you.** Keep the address private all the same — during a window it is all a machine
-needs — which is why tm shows it only on this screen and keeps it in files only you can read.
+needs — which is why tm keeps it in files only you can read, and shows it only on a page of its
+own: the address alone on its line, to select and copy with nothing around it, gone from the
+terminal once you press a key.
 
 Run `/share-namespace` again to see the address, to rotate it — every machine let in is cut off and
 forgotten, and the next to connect with the new address is let in — or to stop sharing.
