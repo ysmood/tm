@@ -26,6 +26,8 @@ builds:
       - -tags={{ readFile "build-tags.txt" | trim }}
     ldflags:
       - -s -w
+      # What `tm version` says, and /upgrade compares with the latest release.
+      - -X github.com/ysmood/tm/pkg/upgrade.Version={{ .Tag }}
     goos:
       - linux
       - darwin

@@ -198,6 +198,20 @@ func menuAction(api client.API, res tui.Result, cur menuState) (next menuState, 
 		_, _ = os.Stdout.Write(attach.ServerStoppedNotice())
 
 		return cur, true, true
+	case tui.ActionUpgraded:
+		// /self-upgrade installed a release and restarted the server from it: start
+		// tm again from the new binary, at the top-level menu.
+		if cur.curID != "" {
+			_, _ = os.Stdout.Write(attach.RestoreFor(cur.curAlt))
+		}
+
+		_, _ = os.Stdout.Write(attach.UpgradedNotice(res.Version))
+
+		if err := startAgain(); err != nil {
+			fmt.Fprintln(os.Stderr, "tm: run tm again to use the new version:", err)
+		}
+
+		return cur, true, true
 	case tui.ActionHistory:
 		// /history pages a session's log in less, then reopens the menu with the
 		// same framing (the session this menu sits over is untouched).
@@ -499,6 +513,11 @@ func runInSession(api client.API) error {
 		}
 	}
 
+	if res.Action == tui.ActionUpgraded {
+		// This inner tm runs once and returns: the next one is the new version.
+		_, _ = os.Stdout.Write(attach.UpgradedNotice(res.Version))
+	}
+
 	if res.Action == tui.ActionHistory {
 		// Page the chosen session's log in less, then drop back to the shell this
 		// inner tm was launched from (this menu runs once and returns).
@@ -533,7 +552,7 @@ func currentSession(api client.API) menuState {
 func showMenu(api client.API, status string, cur menuState) (tui.Result, []string, error) {
 	_, _ = api.Reap()
 
-	m := tui.New(api).WithOrigin(origin())
+	m := tui.New(api).WithOrigin(origin()).WithUpgrader(newUpgrader())
 	if svc, err := newService(); err == nil {
 		m = m.WithService(svc)
 	}

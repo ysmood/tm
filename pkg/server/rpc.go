@@ -8,9 +8,13 @@ import (
 	"github.com/ysmood/tm/pkg/proto"
 )
 
-// errStop is what the server.stop handler returns once the reply is ready: the
-// stream loop sends the reply, then stops the server.
-var errStop = errors.New("stop")
+// errStop and errRestart are what the server.stop and server.restart handlers
+// return once the reply is ready: the stream loop sends the reply, then stops
+// or restarts the server.
+var (
+	errStop    = errors.New("stop")
+	errRestart = errors.New("restart")
+)
 
 // serveRPC serves an rpc stream: each request is handled on its own goroutine,
 // so a slow one (a create waiting for its worker) holds up no other, and the
@@ -41,8 +45,8 @@ func (s *Server) serveRPC(c *proto.Conn, scope string) {
 func (s *Server) answer(c *proto.Conn, req proto.Request, scope string) {
 	result, err := s.handle(c, req, scope)
 
-	stop := errors.Is(err, errStop)
-	if stop {
+	stop, restart := errors.Is(err, errStop), errors.Is(err, errRestart)
+	if stop || restart {
 		err = nil
 	}
 
@@ -63,8 +67,11 @@ func (s *Server) answer(c *proto.Conn, req proto.Request, scope string) {
 		_ = c.Write(proto.MsgReply, data)
 	}
 
-	if stop {
+	switch {
+	case stop:
 		s.Stop()
+	case restart:
+		s.Restart()
 	}
 }
 
@@ -95,6 +102,8 @@ func (s *Server) handle(c *proto.Conn, req proto.Request, scope string) (any, er
 		return true, nil
 	case proto.OpServerStop:
 		return nil, errStop
+	case proto.OpServerRestart:
+		return nil, errRestart
 	case proto.OpStatus:
 		return s.status(a.NS, scope)
 	case proto.OpNamespacesList:

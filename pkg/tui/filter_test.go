@@ -45,6 +45,8 @@ func TestPaletteFuzzyRanksCorrectly(t *testing.T) {
 		cmdShareNamespace:  {"share", "/sh"},
 		cmdConnect:         {"connect", "/co"},
 		cmdStatus:          {"status", "st", "/st", "/s"},
+		cmdStopServer:      {"stop", "/stop"},
+		cmdUpgrade:         {"upgrade", "upg", "self", "/self"},
 		cmdHelp:            {"help", "h", "/h"},
 	} {
 		for _, q := range queries {

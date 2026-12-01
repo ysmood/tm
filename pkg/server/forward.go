@@ -143,7 +143,7 @@ func (s *Server) attachRemote(c *proto.Conn, r *remote, att proto.Attach) {
 			return
 		}
 
-		if mt == proto.MsgBye && string(payload) == proto.ByeStopping {
+		if mt == proto.MsgBye && (string(payload) == proto.ByeStopping || string(payload) == proto.ByeRestarting) {
 			payload = []byte(proto.ByeRemoteStopped)
 		}
 

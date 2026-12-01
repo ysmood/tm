@@ -12,6 +12,8 @@ import (
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/service"
+	"github.com/ysmood/tm/pkg/tui"
+	"github.com/ysmood/tm/pkg/upgrade"
 )
 
 // RunService is the entrypoint for `tm service [install|uninstall|status]`,
@@ -80,6 +82,17 @@ func serviceExe() (string, error) {
 	}
 
 	return exe, nil
+}
+
+// newUpgrader is what /self-upgrade installs the latest release with: over the
+// binary this tm runs from.
+func newUpgrader() tui.Upgrader {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+
+	return &upgrade.Upgrader{Exe: exe, Current: upgrade.Current()}
 }
 
 // startDetached is `tm server --detach`: it starts this home's server in the

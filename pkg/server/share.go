@@ -406,8 +406,21 @@ func (s *Server) cutOff(sh *share, reason string) {
 	}()
 }
 
+// stopShares stops every listener taking streams, for a server that is
+// restarting: a machine reconnecting must wait for the new one.
+func (s *Server) stopShares() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, sh := range s.shares {
+		if sh.t != nil {
+			sh.t.StopAccepting()
+		}
+	}
+}
+
 // closeShares shuts every listener down, for a server that is stopping. Their
-// streams were told Bye stopping with the rest.
+// streams were told Bye with the rest.
 func (s *Server) closeShares() {
 	s.mu.Lock()
 

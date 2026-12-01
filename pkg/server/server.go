@@ -46,7 +46,9 @@ type Server struct {
 	// remotes is each remote namespace being followed, by id (see remote.go).
 	remotes  map[string]*remote
 	stopping bool
-	stopped  chan struct{}
+	// restarting is set when the server stops to restart (see Restart).
+	restarting bool
+	stopped    chan struct{}
 
 	// recordMu serializes the requests that check-then-write a record (names
 	// must stay unique), which clients may send at the same time.
@@ -61,7 +63,7 @@ func Run(p config.Paths, exe string) error {
 		return err
 	}
 
-	lk, err := lock.Hold(p.ServerLock())
+	lk, err := holdLock(p)
 	if errors.Is(err, lock.ErrHeld) {
 		return nil
 	} else if err != nil {
@@ -99,7 +101,31 @@ func Run(p config.Paths, exe string) error {
 
 	_ = os.Remove(addr) // before the lock goes, so a successor's socket is never removed
 
+	if s.Restarting() {
+		log.Printf("server %d restarting", os.Getpid())
+
+		return restart(p, exe, lk)
+	}
+
 	return nil
+}
+
+// envLock names, to a server that a restart exec'd (see restart), the
+// descriptor of the server lock it inherited.
+const envLock = "TM_SERVER_LOCK"
+
+// holdLock takes home p's server lock — or, in a server a restart exec'd, takes
+// over the one it inherited.
+func holdLock(p config.Paths) (*os.File, error) {
+	if ref, ok := os.LookupEnv(envLock); ok {
+		_ = os.Unsetenv(envLock) // not for the processes this server starts
+
+		if lk, err := lock.Adopt(ref, p.ServerLock()); err == nil {
+			return lk, nil
+		}
+	}
+
+	return lock.Hold(p.ServerLock())
 }
 
 // New builds a server over core. Serve starts it.
@@ -154,7 +180,36 @@ func (s *Server) Dialer() client.Dialer {
 // Stop says Bye to every client stream and worker, then stops serving. The
 // workers, and their shells, keep running: the Bye tells them not to restart
 // the server.
-func (s *Server) Stop() {
+func (s *Server) Stop() { s.stop(false) }
+
+// Restart stops serving like Stop, saying it is restarting instead — clients
+// reconnect, as after a crash, rather than give up — and has Run start the
+// server again in this process from its binary, which an upgrade replaced. It
+// stops accepting at once, so a client reconnecting doesn't reach the server
+// that is going away.
+func (s *Server) Restart() { s.stop(true) }
+
+// Restarting reports whether the server stopped to restart (see Restart).
+func (s *Server) Restarting() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.restarting
+}
+
+// byeReason is what the Bye a stopping server sends says.
+func (s *Server) byeReason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.restarting {
+		return proto.ByeRestarting
+	}
+
+	return proto.ByeStopping
+}
+
+func (s *Server) stop(restart bool) {
 	s.mu.Lock()
 
 	if s.stopping {
@@ -163,7 +218,8 @@ func (s *Server) Stop() {
 		return
 	}
 
-	s.stopping = true
+	s.stopping, s.restarting = true, restart
+	ln := s.ln
 
 	streams := make([]*proto.Conn, 0, len(s.streams))
 	for c := range s.streams {
@@ -176,10 +232,22 @@ func (s *Server) Stop() {
 	}
 	s.mu.Unlock()
 
+	reason := proto.ByeStopping
+
+	if restart {
+		reason = proto.ByeRestarting
+
+		if ln != nil {
+			_ = ln.Close()
+		}
+
+		s.stopShares()
+	}
+
 	var wg sync.WaitGroup
 
-	wg.Go(func() { s.byeAndDrain(streams, proto.ByeStopping) })
-	wg.Go(func() { sayBye(workers, proto.ByeStopping) })
+	wg.Go(func() { s.byeAndDrain(streams, reason) })
+	wg.Go(func() { sayBye(workers, reason) })
 	wg.Wait()
 
 	s.closeShares()
@@ -368,7 +436,7 @@ func (s *Server) serveConn(nc net.Conn, scope string) {
 	}
 
 	if !s.addStream(c, scope) {
-		_ = c.WriteString(proto.MsgBye, proto.ByeStopping)
+		_ = c.WriteString(proto.MsgBye, s.byeReason())
 
 		return
 	}

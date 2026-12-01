@@ -18,6 +18,17 @@ type API interface {
 	NamespaceAPI
 	SessionAPI
 	StreamAPI
+	ServerAPI
+}
+
+// ServerAPI manages the server itself.
+type ServerAPI interface {
+	// StopServer stops the server. Its sessions keep running, and the next tm
+	// starts it again.
+	StopServer() error
+	// RestartServer restarts the server from its binary — a new one, after an
+	// upgrade. Its sessions keep running, and its clients reconnect.
+	RestartServer() error
 }
 
 // NamespaceAPI manages namespaces.

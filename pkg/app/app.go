@@ -81,23 +81,40 @@ func Dialer(p config.Paths, exe string) client.Dialer {
 	}
 }
 
-// RunServer is the entrypoint for `tm server`: it runs this home's server in the
-// foreground (what a launchd or systemd unit runs) until it is stopped. With
-// stop, it asks the running server to stop instead, and waits until it has; the
-// sessions keep running. With detach, it starts the server in the background,
-// unless one is running, and returns once it answers.
-func RunServer(stop, detach bool) error {
+// ServerMode is what `tm server` does.
+type ServerMode int
+
+const (
+	// ServerRun runs the server in the foreground (what a launchd or systemd
+	// unit runs) until it is stopped.
+	ServerRun ServerMode = iota
+	// ServerStop asks the running server to stop, and waits until it has; the
+	// sessions keep running.
+	ServerStop
+	// ServerRestart asks the running server to restart from tm's binary — a new
+	// one, after an upgrade — and waits until it is back; the sessions keep
+	// running, and so do attached terminals. With none running, it starts one.
+	ServerRestart
+	// ServerDetach starts the server in the background, unless one is running,
+	// and returns once it answers.
+	ServerDetach
+)
+
+// RunServer is the entrypoint for `tm server`, which does what mode says to
+// this home's server.
+func RunServer(mode ServerMode) error {
 	p, err := config.New()
 	if err != nil {
 		return err
 	}
 
-	switch {
-	case stop && detach:
-		return errors.New("--stop and --detach can't be used together")
-	case stop:
+	switch mode {
+	case ServerRun:
+	case ServerStop:
 		return stopServer(p)
-	case detach:
+	case ServerRestart:
+		return restartServer(p)
+	case ServerDetach:
 		return startDetached(p)
 	}
 
@@ -159,6 +176,49 @@ func stopServer(p config.Paths) error {
 	}
 
 	return nil
+}
+
+// restartServer asks home p's server to restart and waits until the new one
+// answers. With no server answering, it starts one.
+func restartServer(p config.Paths) error {
+	dial := func() (net.Conn, error) { return proto.Dial(proto.ServerAddr(p)) }
+
+	c, err := client.Connect(dial)
+	if err != nil {
+		return startDetached(p)
+	}
+
+	old, err := c.Status(proto.AllNamespaces)
+	if err == nil {
+		err = c.RestartServer()
+	}
+
+	_ = c.Close()
+
+	if err != nil {
+		return err
+	}
+
+	// The server keeps its process across a restart, so it is told apart by
+	// when it started.
+	deadline := time.Now().Add(stopTimeout)
+
+	for {
+		if c, err := client.Connect(dial); err == nil {
+			st, err := c.Status(proto.AllNamespaces)
+			_ = c.Close()
+
+			if err == nil && st.ServerStarted.After(old.ServerStarted) {
+				return nil
+			}
+		}
+
+		if time.Now().After(deadline) {
+			return errors.New("the tm server did not come back")
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // maxRestartDelay spreads out the workers restarting a crashed server, so they

@@ -161,10 +161,22 @@ func (c *Client) readLoop(r *rpcStream) {
 				c.push(ev)
 			}
 		case proto.MsgBye:
+			bye := &proto.ByeError{Reason: string(payload)}
+
+			if bye.Reason == proto.ByeRestarting {
+				// The server is back in a moment: the stream is lost, not closed,
+				// and is reopened like after a crash.
+				r.fail(bye)
+				_ = r.conn.Close()
+
+				c.lost()
+
+				return
+			}
+
 			// Closed on purpose: the server stopped, or the address this client
 			// came in with was rotated or unshared. Reconnecting would only fail
 			// or be refused, so the client stays closed.
-			bye := &proto.ByeError{Reason: string(payload)}
 			r.fail(bye)
 
 			c.mu.Lock()
@@ -460,6 +472,13 @@ func (c *Client) Status(ns string) (proto.Status, error) {
 	var out proto.Status
 
 	return out, c.call(proto.OpStatus, proto.Args{NS: ns}, &out)
+}
+
+// RestartServer asks the server to restart, from its binary — a new one, after
+// an upgrade. Its workers, and their shells, keep running, and so does this
+// client: it reconnects.
+func (c *Client) RestartServer() error {
+	return c.call(proto.OpServerRestart, proto.Args{}, nil)
 }
 
 // StopServer asks the server to stop. Its workers, and their shells, keep

@@ -103,6 +103,10 @@ func ReconnectingNotice() []byte { return notice("[tm reconnecting…]", "", "")
 // purpose (`tm server --stop`).
 func ServerStoppedNotice() []byte { return notice("[tm server stopped]", "", "") }
 
+// UpgradedNotice is shown when /self-upgrade installed release version and tm
+// starts again from it.
+func UpgradedNotice(version string) []byte { return notice("[tm upgraded to ", version, "]") }
+
 // NamespaceGoneNotice is shown when the namespace of the session the relay is on
 // went away under it: a remote namespace whose address was rotated or
 // unshared, or whose server stopped.

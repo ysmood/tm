@@ -532,6 +532,11 @@ func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
 		case proto.MsgExit:
 			return streamEnd{}
 		case proto.MsgBye:
+			if string(payload) == proto.ByeRestarting {
+				// The server is back in a moment: reconnect, as after a crash.
+				return streamEnd{lost: true}
+			}
+
 			return streamEnd{bye: string(payload)}
 		case proto.MsgResync:
 			// This terminal fell behind and missed output; a paint of the session's

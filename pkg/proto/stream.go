@@ -37,6 +37,10 @@ const (
 const (
 	// ByeStopping: the server is stopping (`tm server --stop`).
 	ByeStopping = "stopping"
+	// ByeRestarting: the server is restarting (`tm server --restart`, an
+	// upgrade) and is back in a moment: the stream is lost rather than closed,
+	// so a client reconnects the way it does after a crash.
+	ByeRestarting = "restarting"
 	// ByeRotated: the shared namespace's address was rotated.
 	ByeRotated = "rotated"
 	// ByeUnshared: the namespace stopped being shared.

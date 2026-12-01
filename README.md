@@ -32,9 +32,12 @@ Or build it from source:
 go install github.com/ysmood/tm@latest
 ```
 
+To upgrade, run `/self-upgrade` in the menu (see [Upgrade tm](#upgrade-tm)); `tm version` says
+which version you have.
+
 ## Usage
 
-Its cli is by design without any arguments for daily use (only `tm server` and `tm service`, below, take some), so you can just type `tm` and hit enter.
+Its cli is by design without any arguments for daily use (only `tm server`, `tm service` and `tm version`, below, take some), so you can just type `tm` and hit enter.
 
 ```bash
 tm
@@ -68,8 +71,8 @@ override with the `TM_HOME` environment variable), one directory per session:
 Everything a session owns lives in its own directory, so a session is one self-contained thing
 to look at, copy, or delete. There is no database.
 
-When upgrading tm, stop its server first (`tm server --stop`, below). tm doesn't migrate this
-directory between versions, so if a new version can't read it, remove `~/.tm` and start fresh.
+tm doesn't migrate this directory between versions, so if a new version can't read it, remove
+`~/.tm` and start fresh.
 
 ### Server
 
@@ -83,7 +86,11 @@ server crash nor an upgrade kills your shells:
   redraws its session where it was; a session's worker restarts it too, when no `tm` is around.
   The new server takes the running sessions over.
 - `tm server --stop` stops the server, and only the server: the sessions keep running, an attached
-  `tm` prints `[tm server stopped]` and leaves, and the next `tm` starts a server again.
+  `tm` prints `[tm server stopped]` and leaves, and the next `tm` starts a server again. The
+  menu's `/stop-server` does the same.
+- `tm server --restart` restarts the server from the `tm` binary — after you upgraded it, say. It
+  keeps its process, so a service manager running it carries on, and every attached `tm`
+  reconnects to its session, as after a crash. `/self-upgrade` does this for you.
 - `tm server` runs the server in the foreground, and `tm server --detach` starts it in the
   background, unless it is running, and returns once it answers.
 
@@ -357,6 +364,30 @@ keep running. The rows say whether the service is installed, or out of date. The
 [Server](#server) for how each system runs it.
 
 Any key returns to the menu.
+
+### Stop the server
+
+The command is `/stop-server`. You just type words like `stop`, `/stop`, etc. and hit enter.
+
+It stops tm's server, as `tm server --stop` does (see [Server](#server)): the sessions keep running,
+every `tm` attached to one prints `[tm server stopped]` and leaves, and so does this menu. The next
+`tm` starts the server again.
+
+### Upgrade tm
+
+The command is `/self-upgrade`. You just type words like `upgrade`, `self`, `/self`, etc. and hit enter.
+
+It installs tm's latest release from the [releases page](https://github.com/ysmood/tm/releases) in
+place of the `tm` you run — the file a symlink to it names — once its download matches the
+release's checksums and the new binary runs. Then it restarts the server from it and opens the
+menu again, now the new version's, which prints `[tm upgraded to v…]` above it. The sessions keep
+running, and every attached `tm` reconnects to its session — unless the new version changed how
+`tm` talks to its server, when it says so: run `tm` again there. When tm is the latest release
+already, it says so and changes nothing.
+
+A `tm` built from a checkout isn't a release, so it is left alone: upgrade it the way you built
+it. Where you can't write to the directory `tm` is in, install the new version the way you
+installed it, then run `tm server --restart`.
 
 ### Show the help
 

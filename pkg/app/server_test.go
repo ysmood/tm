@@ -268,3 +268,93 @@ func TestMenuServiceStatus(t *testing.T) {
 	tm.write(keyCtrlC)
 	tm.waitExit()
 }
+
+// `tm server --restart` restarts the server in its own process — a service
+// manager watching it sees it carry on — and nothing is lost: the attached
+// terminal reconnects to the same shell, an open menu keeps working, and the
+// sessions keep running.
+func TestServerRestart(t *testing.T) {
+	e := setupTM(t)
+	worker := e.spawn("aaa", "bbb")
+
+	old := e.serverPID()
+
+	c := e.client()
+	before, err := c.Status(proto.AllNamespaces)
+	e.E(err)
+
+	tm := e.start()
+	tm.enter("aaa")
+	tm.run("before")
+
+	menu := e.start()
+	menu.must("bbb")
+
+	mark := tm.mark()
+
+	e.tmRun("server", "--restart")
+	tm.mustFrom(mark, "[tm reconnecting")
+	tm.quiet()
+	tm.run("after") // the same shell answers, through the restarted server
+
+	e.Eq(e.serverPID(), old)
+	e.True(alive(worker))
+
+	after, err := c.Status(proto.AllNamespaces) // the client reconnected
+	e.E(err)
+	e.True(after.ServerStarted.After(before.ServerStarted))
+	e.Eq(after.Sessions, 2)
+
+	mark = menu.mark()
+	menu.write("bb" + keyEnter) // the menu still attaches
+	menu.mustFrom(mark, testPrompt)
+
+	tm.detach()
+	tm.waitExit()
+	menu.detach()
+	menu.waitExit()
+}
+
+// With no server running, `tm server --restart` starts one.
+func TestServerRestartStartsOne(t *testing.T) {
+	e := setupTM(t)
+
+	e.False(e.serverAnswers())
+	e.tmRun("server", "--restart")
+	e.True(e.serverAnswers())
+}
+
+// /stop-server stops the server from the menu, which leaves saying so; the
+// sessions keep running.
+func TestMenuStopServer(t *testing.T) {
+	e := setupTM(t)
+	worker := e.spawn("aaa")
+
+	tm := e.start()
+	tm.must("aaa")
+
+	mark := tm.mark()
+	tm.write("/stop-server" + keyEnter)
+	tm.mustFrom(mark, "[tm server stopped]")
+	tm.waitExit()
+
+	e.False(e.serverAnswers())
+	e.True(alive(worker))
+}
+
+// /self-upgrade leaves a tm that isn't a release alone — the tests run one
+// built from the checkout.
+func TestMenuUpgradeDevBuild(t *testing.T) {
+	e := setupTM(t)
+
+	tm := e.start()
+	tm.must(menuRow)
+
+	mark := tm.mark()
+	tm.write("/self-upgrade" + keyEnter)
+	tm.mustFrom(mark, "isn't a release build")
+
+	tm.write(keyEnter) // back to the menu
+	tm.write(keyCtrlC)
+	tm.waitExit()
+}

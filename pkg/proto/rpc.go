@@ -66,8 +66,9 @@ const (
 	OpSessionsSwitch  = "sessions.switch"
 	OpSessionsReap    = "sessions.reap"
 
-	OpStatus     = "status"
-	OpServerStop = "server.stop"
+	OpStatus        = "status"
+	OpServerStop    = "server.stop"
+	OpServerRestart = "server.restart"
 )
 
 // Args is the argument object rpc operations share: each reads the fields it

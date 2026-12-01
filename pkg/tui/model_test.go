@@ -44,6 +44,9 @@ type fakeAPI struct {
 
 	kill  func(id string) error
 	clear func(id string) error
+	// server, when set, stands in for the server requests, which it is passed
+	// the name of: "stop" or "restart".
+	server func(req string) error
 }
 
 func newAPI(st *store.Store) fakeAPI { return fakeAPI{Core: server.NewCore(st, "")} }
@@ -66,6 +69,18 @@ func (fakeAPI) ProposeName(string, string) (string, error) { return "default-nam
 func (fakeAPI) ShareNamespace(string) (string, error)  { return "the-address", nil }
 func (fakeAPI) RotateNamespace(string) (string, error) { return "a-new-address", nil }
 func (fakeAPI) UnshareNamespace(string) error          { return nil }
+
+// The server requests would stop or restart a server; these tests check the menu.
+func (f fakeAPI) StopServer() error    { return f.serverReq("stop") }
+func (f fakeAPI) RestartServer() error { return f.serverReq("restart") }
+
+func (f fakeAPI) serverReq(req string) error {
+	if f.server != nil {
+		return f.server(req)
+	}
+
+	return nil
+}
 
 func (fakeAPI) Connect(string) (proto.Namespace, error) {
 	return proto.Namespace{ID: nsFar, Name: nsFar, Remote: &proto.Remote{Host: devbox}}, nil

@@ -74,6 +74,9 @@ const (
 	// was open (`tm server --stop`): app.Run leaves tm, since nothing restarts
 	// the server until tm runs again.
 	ActionServerStopped
+	// ActionUpgraded means /self-upgrade installed release Result.Version and
+	// restarted the server from it: app.Run starts tm again, from the new binary.
+	ActionUpgraded
 	// ActionHistory is /history aimed at Result.ID: page that session's recorded
 	// scrollback log in less, the way `git show` opens its output in a pager.
 	// Unlike a clear — done inline — the pager takes over the whole terminal, so
@@ -83,11 +86,12 @@ const (
 )
 
 // Result is the menu's outcome: what to do, and which session it applies to —
-// its namespace and id.
+// its namespace and id — or, for ActionUpgraded, the release now installed.
 type Result struct {
-	Action Action
-	NS     string
-	ID     string
+	Action  Action
+	NS      string
+	ID      string
+	Version string
 }
 
 type cmdID int
@@ -107,6 +111,8 @@ const (
 	cmdConnect
 	cmdStatus
 	cmdService
+	cmdStopServer
+	cmdUpgrade
 	cmdHelp
 )
 
@@ -142,6 +148,8 @@ var palette = []paletteCmd{
 	{cmdConnect, "/connect", "", "", "add a namespace another machine shared"},
 	{cmdStatus, "/status", "", "", "sessions, disk use and the server"},
 	{cmdService, "/service", "", "", "start the server at login"},
+	{cmdStopServer, "/stop-server", "", "", "stop tm's server; sessions keep running"},
+	{cmdUpgrade, "/self-upgrade", "", "", "upgrade tm to its latest release"},
 	{cmdHelp, "/help", "", "", "keys and commands"},
 }
 
@@ -212,6 +220,7 @@ const (
 	modeStatus              // the session overview (/status command)
 	modeAddress             // a shared namespace's address (/share-namespace)
 	modeService             // what a /service action did
+	modeUpgrade             // what /self-upgrade did, or that it is running
 )
 
 // pickPurpose says what the active picker selects, so Enter dispatches correctly.
@@ -312,6 +321,13 @@ type Model struct {
 
 	// connecting is set while a /connect runs (see connect).
 	connecting bool
+
+	// upgrader is what /self-upgrade installs the latest release with, nil when this
+	// tm can't (see WithUpgrader). upgradeLines is what the upgrade screen
+	// says once it is done; upgradeBusy is set while it runs.
+	upgrader     Upgrader
+	upgradeLines []string
+	upgradeBusy  bool
 
 	status string
 	quit   bool
@@ -734,6 +750,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onEvent(msg)
 	case serviceDone:
 		return m.onServiceDone(msg)
+	case upgradeDone:
+		return m.onUpgradeDone(msg)
 	case connectDone:
 		return m.onConnectDone(msg)
 	case tea.KeyPressMsg:
@@ -751,6 +769,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case modeHelp, modeStatus, modeAddress, modeService:
 			// Any key dismisses the help or status screen back to the main menu.
 			m.showMenu()
+
+			return m, nil
+		case modeUpgrade:
+			// The upgrade ends by restarting tm, so it is waited out.
+			if !m.upgradeBusy {
+				m.showMenu()
+			}
 
 			return m, nil
 		}
@@ -1029,12 +1054,27 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case cmdUseNamespace, cmdDropNamespace, cmdRenameNamespace, cmdShareNamespace, cmdConnect:
 		m.selectNamespaceCmd(p.cmdID)
+	case cmdStatus, cmdService, cmdStopServer, cmdUpgrade:
+		return m.selectServerCmd(p.cmdID)
+	case cmdHelp:
+		m.mode = modeHelp
+	}
+
+	return m, nil
+}
+
+// selectServerCmd carries out one of the commands about tm itself: its
+// status, its login service, its server and its version.
+func (m Model) selectServerCmd(id cmdID) (tea.Model, tea.Cmd) {
+	switch id {
 	case cmdStatus:
 		m.showStatus()
 	case cmdService:
 		m.showService()
-	case cmdHelp:
-		m.mode = modeHelp
+	case cmdStopServer:
+		return m.stopServer()
+	case cmdUpgrade:
+		return m.showUpgrade()
 	}
 
 	return m, nil
@@ -1385,6 +1425,8 @@ func (m Model) View() tea.View {
 		content = m.viewAddress()
 	case modeService:
 		content = m.viewService()
+	case modeUpgrade:
+		content = m.viewUpgrade()
 	}
 
 	return tea.View{Content: content, AltScreen: false}
@@ -1545,6 +1587,8 @@ func (m Model) viewHelp() string {
 		{"/connect", "add a namespace another machine shared, from its address"},
 		{"/status", "show how many sessions run and how much disk they use"},
 		{"/service", "start the server at login, stop doing so, or see whether it does"},
+		{"/stop-server", "stop tm's server and leave; sessions keep running, and tm starts it again"},
+		{"/self-upgrade", "install tm's latest release, restart the server from it, and reopen tm"},
 		{"/help", "show this help"},
 	})
 
