@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/ysmood/tm/pkg/proto"
 )
 
-// stats is the snapshot the /status screen shows. It is taken once, when the
-// screen opens (see showStatus), rather than on every render: sizing sessions
-// walks their directories, which a redraw has no reason to repeat.
+// stats is the snapshot the /status page shows, taken when it opens (see
+// showStatus).
 type stats struct {
 	// total and namespaces count across every namespace, and disk is everything
 	// under the tm home, so the overview describes tm as a whole however the menu
@@ -49,13 +49,15 @@ type statRow struct {
 	disk    int64
 }
 
-// showStatus snapshots the sessions (see stats) and opens the /status screen.
-func (m *Model) showStatus() {
-	m.mode = modeStatus
-
+// showStatus snapshots the sessions (see stats) and pages them (see
+// ActionPage). When the server can't say, the menu stays up with the reason in
+// its header.
+func (m Model) showStatus() (Model, tea.Cmd) {
 	st, err := m.api.Status(m.ns)
 	if err != nil {
 		m.status = err.Error()
+
+		return m, nil
 	}
 
 	s := stats{
@@ -85,9 +87,11 @@ func (m *Model) showStatus() {
 	}
 
 	m.stats = s
+
+	return m.page(m.viewStatus(time.Now()))
 }
 
-// viewStatus renders the /status screen: an overview of tm as a whole, then a
+// viewStatus renders the /status page: an overview of tm as a whole, then a
 // table of the sessions in the active namespace.
 func (m Model) viewStatus(now time.Time) string {
 	th := styles()
@@ -132,7 +136,7 @@ func (m Model) viewStatus(now time.Time) string {
 		b.WriteString(m.statusTable(now))
 	}
 
-	return m.box("tm — status", []string{b.String()}) + "\n" + th.dim.Render("press any key to go back")
+	return m.box("tm — status", []string{b.String()})
 }
 
 // statusTable lays the session rows out in aligned columns under a dim header:
@@ -220,7 +224,7 @@ func columns(cells [][]string, alignRight func(col int) bool) []string {
 }
 
 // writeSection writes a titled block of label/value rows, the layout the /help
-// and /status screens share, followed by a blank line.
+// and /status pages share, followed by a blank line.
 func writeSection(b *strings.Builder, title string, rows [][2]string) {
 	th := styles()
 	key := th.cmd.Width(18)

@@ -353,7 +353,8 @@ long it has been up, and how much disk its directory takes — mostly its histor
 where to look before reaching for `/clear-history`. The session you are inside is marked
 `current`; in the `*` namespace every session is listed, with its namespace.
 
-Any key returns to the menu.
+It opens in `less`, like [`/history`](#view-a-sessions-history), so a long list scrolls instead of running off the
+top of a short terminal; quit it (`q`) to return to the menu.
 
 ### Start the server at login
 
@@ -396,4 +397,5 @@ installed it, then run `tm server --restart`.
 The command is `/help`. You just type words like `h`, `help`, `/h`, etc. and hit enter.
 
 It lists every key and every command with a one-line description — the same reference as this
-section of the README, without leaving the menu. Any key returns to the menu.
+section of the README, without leaving the menu. It opens in `less`, like `/status`; quit it
+(`q`) to return to the menu.

@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"charm.land/bubbles/v2/textarea"
@@ -83,15 +82,24 @@ const (
 	// (like an attach) the menu quits and app.Run runs less after it has torn down,
 	// then reopens the menu.
 	ActionHistory
+	// ActionPage is /help or /status: page Result.Page — the screen, rendered —
+	// in less, as /history does. They are pages rather than menu screens because
+	// the menu renders inline, and an inline view taller than the terminal loses
+	// its top rows, out of reach; less scrolls instead. Like ActionHistory, the
+	// menu quits and app.Run runs less after it has torn down, then reopens the
+	// menu.
+	ActionPage
 )
 
 // Result is the menu's outcome: what to do, and which session it applies to —
-// its namespace and id — or, for ActionUpgraded, the release now installed.
+// its namespace and id — or, for ActionUpgraded, the release now installed, or,
+// for ActionPage, the text to page.
 type Result struct {
 	Action  Action
 	NS      string
 	ID      string
 	Version string
+	Page    string
 }
 
 type cmdID int
@@ -216,8 +224,6 @@ type mode int
 const (
 	modePick    mode = iota // a type-to-filter menu (main, namespace)
 	modeInput               // a free-text prompt
-	modeHelp                // the detailed help screen (/help command)
-	modeStatus              // the session overview (/status command)
 	modeService             // what a /service action did
 	modeUpgrade             // what /self-upgrade did, or that it is running
 )
@@ -304,7 +310,7 @@ type Model struct {
 	// the prompt instead (see promptGuard).
 	notices []string
 
-	// stats is what the /status screen shows, snapshotted when it opens.
+	// stats is what the /status page shows, snapshotted when it opens.
 	stats stats
 
 	// address is the shared namespace address the address page last showed.
@@ -767,8 +773,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updatePick(msg)
 		case modeInput:
 			return m.updateInput(msg)
-		case modeHelp, modeStatus, modeService:
-			// Any key dismisses the help or status screen back to the main menu.
+		case modeService:
+			// Any key dismisses the service screen back to the main menu.
 			m.showMenu()
 
 			return m, nil
@@ -1058,10 +1064,19 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 	case cmdStatus, cmdService, cmdStopServer, cmdUpgrade:
 		return m.selectServerCmd(p.cmdID)
 	case cmdHelp:
-		m.mode = modeHelp
+		return m.page(m.viewHelp())
 	}
 
 	return m, nil
+}
+
+// page records text as the page to show and quits, so app.Run pages it in less
+// once the menu has torn down (see ActionPage).
+func (m Model) page(text string) (Model, tea.Cmd) {
+	m.result = Result{Action: ActionPage, Page: text}
+	m.quit = true
+
+	return m, tea.Quit
 }
 
 // selectServerCmd carries out one of the commands about tm itself: its
@@ -1069,7 +1084,7 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 func (m Model) selectServerCmd(id cmdID) (tea.Model, tea.Cmd) {
 	switch id {
 	case cmdStatus:
-		m.showStatus()
+		return m.showStatus()
 	case cmdService:
 		m.showService()
 	case cmdStopServer:
@@ -1418,10 +1433,6 @@ func (m Model) View() tea.View {
 	switch m.mode {
 	case modeInput:
 		content = m.viewInput()
-	case modeHelp:
-		content = m.viewHelp()
-	case modeStatus:
-		content = m.viewStatus(time.Now())
 	case modeService:
 		content = m.viewService()
 	case modeUpgrade:
@@ -1543,12 +1554,10 @@ func padTrunc(s string, w int) string {
 	return s
 }
 
-// viewHelp renders the detailed help reached via the /help command. It documents
-// the keys and what each command does — kept off the main menu so that screen
-// stays uncluttered (see viewPick).
+// viewHelp renders the detailed help the /help command pages (see ActionPage).
+// It documents the keys and what each command does — kept off the main menu so
+// that screen stays uncluttered (see viewPick).
 func (m Model) viewHelp() string {
-	th := styles()
-
 	var b strings.Builder
 
 	section := func(title string, rows [][2]string) { writeSection(&b, title, rows) }
@@ -1597,8 +1606,7 @@ func (m Model) viewHelp() string {
 		{"repo", repo},
 	})
 
-	return m.box("tm — help", []string{strings.TrimRight(b.String(), "\n")}) +
-		"\n" + th.dim.Render("press any key to go back")
+	return m.box("tm — help", []string{strings.TrimRight(b.String(), "\n")})
 }
 
 // buildInfo reports the module version and GitHub repo URL recorded in the

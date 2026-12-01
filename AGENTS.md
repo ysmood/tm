@@ -25,6 +25,17 @@ restarts a server that dies without saying Bye. Create sessions through the serv
 relay on localhost with `transporttest.Relay` and hand its URL to tm as `TM_DERP_MAP_URL`, so they
 need no internet.
 
+## Menu screens
+
+The menu renders inline, never on the alternate screen, and Bubble Tea's inline renderer drops
+the top rows of a frame taller than the terminal — they are never drawn, so scrollback can't
+reach them either. Keep what the menu draws itself short and bounded (the picker caps its list
+at `maxRows`). Anything whose length grows with its content or could outgrow a short terminal
+— `/help`, `/status`, `/history` — is paged instead: the menu quits with the rendered text as
+its result (`tui.ActionPage`) and `app` shows it in `less` (`page` in `pkg/app/menu.go`), then
+reopens the menu. Cover such a page with a test on a short terminal (set `e.rows` before
+`e.start()`).
+
 ## Linting
 
 ```bash

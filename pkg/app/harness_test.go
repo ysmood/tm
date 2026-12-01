@@ -182,6 +182,17 @@ type tmEnv struct {
 	// ns is the id of the default namespace, the one the menu opens in, so the
 	// sessions spawn makes are the ones it lists.
 	ns string
+	// rows is how tall the terminals this test starts are; 0 means ptyRows.
+	rows int
+}
+
+// termRows is how tall the terminals this test starts are (see rows).
+func (e *tmEnv) termRows() int {
+	if e.rows > 0 {
+		return e.rows
+	}
+
+	return ptyRows
 }
 
 // setupTM prepares an isolated tm installation for an end-to-end test and runs
@@ -382,7 +393,7 @@ func (e *tmEnv) startIn(dir string, extra []string, name string, args ...string)
 
 	pty, err := gopty.New()
 	e.E(err)
-	e.E(pty.Resize(ptyCols, ptyRows))
+	e.E(pty.Resize(ptyCols, e.termRows()))
 	e.Cleanup(func() { _ = pty.Close() })
 
 	cmd := pty.Command(name, args...)
@@ -668,7 +679,7 @@ func (tm *term) newSession() {
 // returns it, so a test can assert on what the user would actually see rather
 // than on the raw byte stream.
 func (tm *term) screen() *vt {
-	v := newVT(ptyRows, ptyCols)
+	v := newVT(tm.termRows(), ptyCols)
 	v.feed([]byte(tm.out.String()))
 
 	return v

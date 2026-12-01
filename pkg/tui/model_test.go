@@ -928,24 +928,22 @@ func TestModelShortcutHintHighlightsOnFocus(t *testing.T) {
 	g.Has(v, th.key.Render("Ctrl-T"))
 }
 
-// Selecting /help opens the detailed help screen; any key dismisses it back to
-// the main menu. The key hints live here rather than cluttering every frame.
-func TestModelHelpScreen(t *testing.T) {
+// Selecting /help quits the menu with the detailed help as the page to show,
+// which app.Run pages in less (see ActionPage) — it can be taller than the
+// terminal. The key hints live there rather than cluttering every frame.
+func TestModelHelpPage(t *testing.T) {
 	g := got.T(t)
 	m := New(newAPI(newStore(g, t)))
 
 	m = typeStr(m, "help") // only /help fuzzy-matches "help"
 	m = send(m, keyEnterMsg)
-	g.Eq(m.mode, modeHelp)
+	g.Eq(m.Result().Action, ActionPage)
+	g.True(m.quit)
 
-	v := m.View().Content
-	g.Has(v, "tm — help")
-	g.Has(v, "/new-session")
-	g.Has(v, "press any key to go back")
-
-	m = send(m, keyEnterMsg) // any key returns to the menu
-	g.Eq(m.mode, modePick)
-	g.Eq(m.pickFor, pickMenu)
+	p := m.Result().Page
+	g.Has(p, "tm — help")
+	g.Has(p, "/new-session")
+	g.False(strings.Contains(p, "press any key")) // less is quit with q
 }
 
 // Typing just "h" opens /help — ahead of /clear-history, and of a session
@@ -956,7 +954,8 @@ func TestModelHOpensHelp(t *testing.T) {
 	g.E(st.SaveSession(store.Session{ID: "s1", Name: "hello", Namespace: nsDefault}))
 
 	m := send(typeStr(New(newAPI(st)), "h"), keyEnterMsg)
-	g.Eq(m.mode, modeHelp)
+	g.Eq(m.Result().Action, ActionPage)
+	g.Has(m.Result().Page, "tm — help")
 }
 
 // /use-namespace also creates: typing a name no namespace has yet surfaces a

@@ -60,18 +60,19 @@ func rowOf(g got.G, view, name string) string {
 	return ""
 }
 
-// /status opens an overview of tm as a whole — how many sessions run, across
+// /status pages an overview of tm as a whole — how many sessions run, across
 // how many namespaces, and what they hold on disk — above a table of the
 // sessions in the active namespace, each with its pid, uptime and disk usage.
-// The session the menu sits over is marked current. Any key goes back.
-func TestModelStatusScreen(t *testing.T) {
+// The session the menu sits over is marked current.
+func TestModelStatusPage(t *testing.T) {
 	g := got.T(t)
 	st := statusStore(g, t)
 
 	m := openStatus(send(New(newAPI(st)).WithCurrentSession("", curID, curName), wide))
-	g.Eq(m.mode, modeStatus)
+	g.Eq(m.Result().Action, ActionPage)
+	g.True(m.quit)
 
-	v := m.View().Content
+	v := m.Result().Page
 	g.Has(v, "tm — status")
 	g.Has(v, "3 running · 2 in default")
 	g.Has(v, humanBytes(st.DiskUsage()))
@@ -90,10 +91,7 @@ func TestModelStatusScreen(t *testing.T) {
 	g.Has(cur, currentHint)
 
 	g.True(!strings.Contains(v, sessAPI)) // another namespace's session
-
-	m = send(m, keyEnterMsg) // any key returns to the menu
-	g.Eq(m.mode, modePick)
-	g.Eq(m.pickFor, pickMenu)
+	g.False(strings.Contains(v, "press any key")) // less is quit with q
 }
 
 // In the "*" view the table lists every namespace's sessions, with a namespace
@@ -101,9 +99,7 @@ func TestModelStatusScreen(t *testing.T) {
 func TestModelStatusAllNamespaces(t *testing.T) {
 	g := got.T(t)
 
-	m := openStatus(send(New(newAPI(statusStore(g, t))).WithNamespace(store.AllNamespaces), wide))
-
-	v := m.View().Content
+	v := openStatus(send(New(newAPI(statusStore(g, t))).WithNamespace(store.AllNamespaces), wide)).Result().Page
 	g.Has(v, "Sessions in all namespaces")
 	g.True(!strings.Contains(v, " in *"))
 	g.Has(rowOf(g, v, "pid"), "namespace")
@@ -115,7 +111,7 @@ func TestModelStatusAllNamespaces(t *testing.T) {
 func TestModelStatusEmpty(t *testing.T) {
 	g := got.T(t)
 
-	v := openStatus(New(newAPI(newStore(g, t)))).View().Content
+	v := openStatus(New(newAPI(newStore(g, t)))).Result().Page
 	g.Has(v, "0 running · 0 in default")
 	g.Has(v, "none")
 }
@@ -186,9 +182,8 @@ func TestStatusNamespaces(t *testing.T) {
 	m.stats.remotes = []proto.StatusNamespace{{ID: nsFar, Host: devbox, Path: "relayed"}}
 	m.stats.serverPID = 4242
 	m.stats.serverStarted = time.Now().Add(-time.Hour)
-	m.mode = modeStatus
 
-	v := m.View().Content
+	v := m.viewStatus(time.Now())
 	g.Has(v, "pid 4242 · up 1h")
 	g.Has(v, "starting")
 	g.Has(v, "on devbox · relayed")

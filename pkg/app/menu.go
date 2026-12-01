@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -218,6 +219,13 @@ func menuAction(api client.API, res tui.Result, cur menuState) (next menuState, 
 		cur.status = viewSessionHistory(api, res.NS, res.ID)
 
 		return cur, true, false
+	case tui.ActionPage:
+		// /help and /status page what they show in less the same way.
+		if err := page(strings.NewReader(res.Page)); err != nil {
+			cur.status = "failed to open the pager: " + err.Error()
+		}
+
+		return cur, true, false
 	}
 
 	return cur, false, false
@@ -341,17 +349,10 @@ func viewSessionHistory(api client.API, ns, id string) string {
 	return ""
 }
 
-// viewHistory pages a session's history in less, connected to the terminal, and
-// returns once the user quits the pager. It is how /history shows a session's
-// past output, the way `git show` opens its output in a pager: everything that
-// scrolled off the session's screen, then what the screen shows now (see
-// client.API.History). Both are clean text and color; the -R flag passes the
-// color escapes through so the history renders in color rather than as literal
-// escape sequences.
-//
-// It can only run once the menu (or relay) has released the terminal: less
-// takes it over wholesale, reading keys from the terminal itself since its input
-// is the history.
+// viewHistory pages a session's history (see page). It is how /history shows a
+// session's past output, the way `git show` opens its output in a pager:
+// everything that scrolled off the session's screen, then what the screen shows
+// now (see client.API.History).
 func viewHistory(api client.API, ns, id string) error {
 	hist, err := api.History(ns, id)
 	if err != nil {
@@ -360,8 +361,21 @@ func viewHistory(api client.API, ns, id string) error {
 
 	defer func() { _ = hist.Close() }()
 
+	return page(hist)
+}
+
+// page shows r in less, connected to the terminal, and returns once the user
+// quits the pager. It backs /history, /help and /status, whose text can run
+// longer than the terminal is tall. The text is clean text and color; the -R
+// flag passes the color escapes through so it renders in color rather than as
+// literal escape sequences.
+//
+// It can only run once the menu (or relay) has released the terminal: less
+// takes it over wholesale, reading keys from the terminal itself since its input
+// is r.
+func page(r io.Reader) error {
 	cmd := exec.Command("less", "-R")
-	cmd.Stdin = hist
+	cmd.Stdin = r
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
@@ -523,6 +537,12 @@ func runInSession(api client.API) error {
 		// inner tm was launched from (this menu runs once and returns).
 		if herr := viewHistory(api, res.NS, res.ID); herr != nil {
 			fmt.Fprintln(os.Stderr, "tm: view history:", herr)
+		}
+	}
+
+	if res.Action == tui.ActionPage {
+		if perr := page(strings.NewReader(res.Page)); perr != nil {
+			fmt.Fprintln(os.Stderr, "tm: open the pager:", perr)
 		}
 	}
 
