@@ -27,11 +27,12 @@ const EnvNamespace = "TM_NAMESPACE"
 const EnvDERPMapURL = "TM_DERP_MAP_URL"
 
 // EnvRuntime overrides the directory holding tm's per-session unix sockets (unix
-// only). It defaults to /tmp/tm-<uid>; set it to relocate the sockets, e.g. onto a
-// per-user runtime tmpfs. It must resolve to the same path for every tm that talks
-// to a session — the worker that spawns listens there and later attaches dial it —
-// so pin it in a shared profile, not per-connection. tm intentionally does not fall
-// back to $XDG_RUNTIME_DIR; see defaultRuntime.
+// only). It defaults to /tmp/tm-<uid> (the home's sock directory on Android); set
+// it to relocate the sockets, e.g. onto a per-user runtime tmpfs. It must resolve
+// to the same path for every tm that talks to a session — the worker that spawns
+// listens there and later attaches dial it — so pin it in a shared profile, not
+// per-connection. tm intentionally does not fall back to $XDG_RUNTIME_DIR; see
+// defaultRuntime.
 const EnvRuntime = "TM_RUNTIME"
 
 // Paths holds the resolved storage locations. Home holds persistent data

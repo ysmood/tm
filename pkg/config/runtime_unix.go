@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 )
 
 // defaultRuntime returns a short per-user directory for transient sockets:
-// $TM_RUNTIME if set, otherwise /tmp/tm-<uid>.
+// $TM_RUNTIME if set, otherwise /tmp/tm-<uid> — except on Android, where it is
+// empty, so the sockets go in the home (see Paths.sock). An Android app such as
+// Termux can't use /tmp: there is none, and the system won't let an app make
+// one or bind a socket in it.
 //
 // It deliberately does NOT use $XDG_RUNTIME_DIR. That directory's lifetime is
 // bound to the login session — systemd-logind destroys /run/user/<uid> when your
@@ -27,7 +31,23 @@ func defaultRuntime() string {
 		return d
 	}
 
+	if onAndroid() {
+		return ""
+	}
+
 	return filepath.Join("/tmp", "tm-"+strconv.Itoa(os.Getuid()))
+}
+
+// onAndroid reports whether tm runs on Android: built for it, as Go in Termux
+// builds, or a linux build run there, told apart by the system's build.prop.
+func onAndroid() bool {
+	if runtime.GOOS == "android" {
+		return true
+	}
+
+	_, err := os.Stat("/system/build.prop")
+
+	return err == nil
 }
 
 // CheckRuntime makes sure the socket directory is safe to listen and dial in,

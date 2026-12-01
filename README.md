@@ -139,8 +139,9 @@ notices. tm knows it is dead because its `worker.lock` is no longer locked — t
 however the process ends — so this holds even when the old process id has since been reused by an
 unrelated process.
 
-The server and the workers listen on unix sockets under `/tmp/tm-<uid>`, which must be a
-directory only you can open (tm refuses to use it otherwise). The server's socket is named after
+The server and the workers listen on unix sockets under `/tmp/tm-<uid>` (`~/.tm/sock` on Android,
+such as in Termux, where an app can't use `/tmp`), which must be a directory only you can open (tm
+refuses to use it otherwise). The server's socket is named after
 its home, so two `TM_HOME`s get a server each. Move the directory with the `TM_RUNTIME` environment
 variable (say, onto a per-user runtime tmpfs); every `tm` that talks to the same home must resolve
 it to the same path, so set it in a shared profile rather than per command.
