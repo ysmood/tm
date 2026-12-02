@@ -723,7 +723,7 @@ func (m *Model) showNamespaces(p pickPurpose) {
 		}
 
 		label := m.nsLabel(n.ID)
-		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n, 0)}
+		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n)}
 
 		if n.ID == m.ns {
 			item.hint = strings.TrimPrefix(item.hint+", "+currentHint, ", ")
@@ -1113,7 +1113,7 @@ func (m Model) selectNamespace(payload any) (tea.Model, tea.Cmd) {
 		return m.createNamespace(pl.name)
 	case nsPayload:
 		m.useNamespace(pl.id)
-		m.status = "namespace: " + pl.label
+		m.status = "" // the header names the namespace now
 		m.showMenu()
 	}
 
@@ -1291,7 +1291,7 @@ func (m Model) createNamespace(name string) (tea.Model, tea.Cmd) {
 		m.status = err.Error()
 	} else {
 		m.useNamespace(ns.ID)
-		m.status = "namespace: " + ns.Name
+		m.status = "created" // the header names it
 	}
 
 	m.showMenu()
@@ -1565,20 +1565,29 @@ func (m Model) viewPick() string {
 	return m.box(m.headerTitle(), []string{m.pick.inputView(), m.pick.listView()})
 }
 
-// maxHeaderName caps a name in the header — a namespace's, its host's — so a
-// long one, as hostnames can be, leaves room for its state and the status.
+// maxHeaderName caps a namespace's name in the header, so a long one, as
+// hostnames can be, leaves room for its state and the status.
 const maxHeaderName = 24
 
 // headerTitle is the text embedded in the top border of the query box: the
 // session (when nested), the active namespace, and any transient status note.
+// A remote namespace is marked with ⇄ before its name; its host is left to
+// /status and the choosers.
 func (m Model) headerTitle() string {
 	th := styles()
 
-	title := th.dim.Render("namespace: ") + th.item.Render(ansi.Truncate(m.nsLabel(m.ns), maxHeaderName, "…"))
+	name, note := ansi.Truncate(m.nsLabel(m.ns), maxHeaderName, "…"), ""
 	if ns, ok := m.nsByID(m.ns); ok {
-		if hint := nsHint(ns, maxHeaderName); hint != "" {
-			title += th.dim.Render(" (" + hint + ")")
+		if ns.IsRemote() {
+			name = "⇄ " + name
 		}
+
+		note = nsNote(ns)
+	}
+
+	title := th.dim.Render("namespace: ") + th.item.Render(name)
+	if note != "" {
+		title += th.dim.Render(" (" + note + ")")
 	}
 
 	if m.curSession != "" {

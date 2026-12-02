@@ -251,20 +251,27 @@ func (m Model) nsByID(id string) (proto.Namespace, bool) {
 	return proto.Namespace{}, false
 }
 
-// nsHint is what a namespace's row in the choosers says about it: shared or
-// remote, and how it is doing. A host longer than maxHost (when positive) is
-// cut short.
-func nsHint(n proto.Namespace, maxHost int) string {
+// nsHint is what a namespace's row in the choosers says about it: the host a
+// remote one lives on, or that a local one is shared, and how it is doing.
+func nsHint(n proto.Namespace) string {
+	note := nsNote(n)
+	if !n.IsRemote() {
+		return note
+	}
+
+	if note == "" {
+		return "⇄ " + n.Remote.Host
+	}
+
+	return "⇄ " + n.Remote.Host + ", " + note
+}
+
+// nsNote is what the header says after a namespace's name: that a local one is
+// shared, and how it is doing.
+func nsNote(n proto.Namespace) string {
 	var parts []string
 
-	if n.IsRemote() {
-		host := n.Remote.Host
-		if maxHost > 0 {
-			host = ansi.Truncate(host, maxHost, "…")
-		}
-
-		parts = append(parts, "⇄ "+host)
-	} else if n.Shared {
+	if n.Shared && !n.IsRemote() {
 		parts = append(parts, "shared")
 	}
 

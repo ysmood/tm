@@ -1005,6 +1005,7 @@ func TestModelUseNamespace(t *testing.T) {
 	g.Eq(m.ns, nsWork)
 	g.Eq(m.Namespace(), nsWork)
 	g.Eq(saved, []string{nsWork})
+	g.Eq(ansi.Strip(m.headerTitle()), "namespace: work") // named once, no status repeating it
 }
 
 // A menu opened in a namespace that is gone — dropped since it was remembered
@@ -1251,4 +1252,24 @@ func TestModelHeaderKeepsStatusWithLongName(t *testing.T) {
 	v := ansi.Strip(m.View().Content)
 	g.Has(v, "connected to far")
 	g.False(strings.Contains(v, long))
+}
+
+// A remote namespace is marked with ⇄ before its name in the header, without
+// its host; its state still follows the name.
+func TestModelHeaderRemoteNamespace(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	g.E(st.SaveNamespace(store.Namespace{ID: nsFar, Name: nsFar, Remote: &store.Remote{Host: devbox}}))
+
+	m := send(New(newAPI(st)).WithNamespace(nsFar), tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	g.Eq(ansi.Strip(m.headerTitle()), "namespace: ⇄ far")
+
+	for i := range m.nsList {
+		if m.nsList[i].ID == nsFar {
+			m.nsList[i].State = "offline"
+		}
+	}
+
+	g.Eq(ansi.Strip(m.headerTitle()), "namespace: ⇄ far (offline)")
 }
