@@ -31,74 +31,135 @@ func ResolveNamespace(list []proto.Namespace, s string) (ns proto.Namespace, fou
 		return hits[0], true, nil
 	}
 
-	names := DisplayNames(hits, "")
+	ids := make([]string, 0, len(hits))
+	for _, n := range hits {
+		ids = append(ids, n.ID)
+	}
+
+	short := shortIDs(ids)
 	cands := make([]string, 0, len(hits))
 
 	for _, n := range hits {
-		cands = append(cands, names[n.ID]+" "+shortID(n.ID))
+		cands = append(cands, withID(n.Name, short[n.ID]))
 	}
 
 	return proto.Namespace{}, false, errors.New("namespace " + s + " is ambiguous: " + strings.Join(cands, ", "))
 }
 
-// DisplayNames maps each namespace's id to the label it is shown with. That is
-// its name, unless another namespace in list shares the name: then it carries the
-// host it lives on ("work (devbox)"; localHost for local ones), or a short id
-// when the hosts clash too ("ubuntu (3f2a)").
-func DisplayNames(list []proto.Namespace, localHost string) map[string]string {
-	host := func(n proto.Namespace) string {
-		if n.Remote != nil {
-			return n.Remote.Host
-		}
-
-		return localHost
-	}
-
-	byName := map[string][]proto.Namespace{}
+// DisplayNames maps each namespace's id to the label it is shown with: its name,
+// unless another namespace in list shares the name, when it carries the start of
+// its id too, enough to tell them apart: "work (3f2a)".
+func DisplayNames(list []proto.Namespace) map[string]string {
+	groups := map[string][]string{}
 	for _, n := range list {
-		byName[n.Name] = append(byName[n.Name], n)
+		groups[n.Name] = append(groups[n.Name], n.ID)
 	}
 
 	out := make(map[string]string, len(list))
-
-	for _, n := range list {
-		group := byName[n.Name]
-		if len(group) == 1 {
-			out[n.ID] = n.Name
-
-			continue
-		}
-
-		suffix := host(n)
-
-		for _, o := range group {
-			if o.ID != n.ID && host(o) == suffix {
-				suffix = shortID(n.ID)
-
-				break
-			}
-		}
-
-		if suffix == "" {
-			suffix = shortID(n.ID)
-		}
-
-		out[n.ID] = n.Name + " (" + suffix + ")"
+	for name, ids := range groups {
+		label(out, name, ids)
 	}
 
 	return out
 }
 
-// shortID is the first few characters of an id, enough to tell namespaces apart
-// on screen.
-func shortID(id string) string {
-	const n = 4
+// SessionNames maps each session's id to the label it is shown with: its name,
+// unless another session of the same namespace in list shares the name, when it
+// carries the start of its id too, as DisplayNames does for namespaces.
+func SessionNames(list []proto.Session) map[string]string {
+	type key struct{ ns, name string }
 
-	if len(id) <= n {
-		return id
+	groups := map[key][]string{}
+
+	for _, s := range list {
+		k := key{s.Namespace, s.Name}
+		groups[k] = append(groups[k], s.ID)
 	}
 
-	return id[:n]
+	out := make(map[string]string, len(list))
+	for k, ids := range groups {
+		label(out, k.name, ids)
+	}
+
+	return out
+}
+
+// SessionLabel looks session id up and returns the label it is shown with among
+// its namespace's sessions (see SessionNames); just its name when they can't be
+// listed.
+func SessionLabel(api SessionAPI, ns, id string) (string, error) {
+	s, err := api.Session(ns, id)
+	if err != nil {
+		return "", err
+	}
+
+	if list, err := api.Sessions(s.Namespace); err == nil {
+		if l, ok := SessionNames(list)[s.ID]; ok {
+			return l, nil
+		}
+	}
+
+	return s.Name, nil
+}
+
+// label records in out the label of each of ids, the ids of the things sharing
+// name: the name alone when it is the only one, else the name with the start of
+// its id that tells it from the others.
+func label(out map[string]string, name string, ids []string) {
+	if len(ids) == 1 {
+		out[ids[0]] = name
+
+		return
+	}
+
+	for id, short := range shortIDs(ids) {
+		out[id] = withID(name, short)
+	}
+}
+
+// withID is a name followed by the start of an id: "work (3f2a)".
+func withID(name, short string) string { return name + " (" + short + ")" }
+
+// minShortID is the fewest characters of an id shown to tell it apart.
+const minShortID = 4
+
+// shortIDs maps each of ids, which are distinct, to its shortest start — at least
+// minShortID characters, or the whole id when it is shorter — that no other id in
+// ids shares.
+func shortIDs(ids []string) map[string]string {
+	longest := 0
+	for _, id := range ids {
+		longest = max(longest, len(id))
+	}
+
+	n := minShortID
+
+	for ; n < longest; n++ {
+		seen := map[string]bool{}
+		clash := false
+
+		for _, id := range ids {
+			p := id[:min(n, len(id))]
+			if seen[p] {
+				clash = true
+
+				break
+			}
+
+			seen[p] = true
+		}
+
+		if !clash {
+			break
+		}
+	}
+
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = id[:min(n, len(id))]
+	}
+
+	return out
 }
 
 // DefaultNamespace finds the local namespace tm starts in among list.

@@ -410,6 +410,35 @@ func TestModelRenameSessionCollision(t *testing.T) {
 	g.Eq(mustGet(g, st, id).Name, keep)
 }
 
+// Of two sessions that share a name, the one renamed is named by the start of its
+// id in the notice, and submitting the name it already has says nothing.
+func TestModelRenameSameNameSession(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	g.E(st.SaveSession(store.Session{ID: "aaaa1", Name: "dup", Namespace: nsDefault}))
+	g.E(st.SaveSession(store.Session{ID: "bbbb1", Name: "dup", Namespace: nsDefault}))
+
+	rename := func(m Model, to string) Model {
+		m = send(typeStr(m, "rs"), keyEnterMsg)
+		m = send(typeStr(m, "dup (bbbb)"), keyEnterMsg)
+		g.Eq(m.input.Value(), "dup") // the prompt starts from the bare name
+
+		m.input.SetValue(to)
+
+		return send(m, keyEnterMsg)
+	}
+
+	m := rename(New(newAPI(st)), "dup")
+	g.Len(m.Notices(), 0)
+
+	m = rename(m, "solo")
+
+	g.Eq(mustGet(g, st, "bbbb1").Name, "solo")
+	g.Len(m.Notices(), 1)
+	g.Has(m.Notices()[0], "dup (bbbb)")
+	g.Has(m.Notices()[0], "solo")
+}
+
 // With no sessions to rename the command says so instead of opening an empty
 // chooser.
 func TestModelRenameSessionNoSessions(t *testing.T) {

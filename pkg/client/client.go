@@ -33,10 +33,6 @@ type ServerAPI interface {
 
 // NamespaceAPI manages namespaces.
 type NamespaceAPI interface {
-	// Host is the name of the machine tm's sessions run on, which tells local
-	// namespaces apart from remote ones of the same name (see DisplayNames).
-	Host() string
-
 	// Namespaces lists every namespace, local and remote.
 	Namespaces() ([]proto.Namespace, error)
 	// CreateNamespace makes a new, empty local namespace.

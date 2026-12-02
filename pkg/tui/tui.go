@@ -206,9 +206,10 @@ type newNamespacePayload struct{ name string }
 
 // sessPayload is the data attached to a row of any session chooser — rename,
 // kill, clear history, history (see showSessions): the session the command acts
-// on (its namespace and id), and its name, which prefills the rename prompt and
-// names the session in the notice printed afterwards.
-type sessPayload struct{ ns, id, name string }
+// on (its namespace and id), its name, which prefills the rename prompt, and its
+// label (see client.SessionNames), which names it in the notice printed
+// afterwards.
+type sessPayload struct{ ns, id, name, label string }
 
 // currentHint marks the session this menu is framed inside in choosers that
 // keep it (rename, kill, clear history), so it reads apart from the others —
@@ -273,12 +274,16 @@ type Model struct {
 	// none (see waitEvent).
 	events <-chan proto.Event
 
-	// curSession is the name of the session this tm is running inside, or "" when
-	// not launched from within a session. Shown in the header as a nesting hint.
+	// curSession is the label of the session this tm is running inside (see
+	// client.SessionNames), or "" when not launched from within a session. Shown
+	// in the header as a nesting hint, and refreshed with the lists (see
+	// refreshCurrent).
 	curSession string
 	// curSessionID is the id of that session, used to hide it from the attach list
-	// (re-attaching to the session you are already in is a no-op).
+	// (re-attaching to the session you are already in is a no-op), and
+	// curSessionNS the namespace it lives in.
 	curSessionID string
+	curSessionNS string
 
 	mode mode
 
@@ -290,8 +295,9 @@ type Model struct {
 
 	pendingNS string // the namespace of the session awaiting a new name
 	pendingID string // session (or namespace) awaiting a new name
-	// pendingName is that session's name as the rename prompt opened, kept so the
-	// notice printed afterwards can name both sides of the change.
+	// pendingName is that session's (or namespace's) label as the rename prompt
+	// opened, kept so the notice printed afterwards can name both sides of the
+	// change.
 	pendingName string
 
 	// home is the user's home directory, shown as "~" at the head of the session
@@ -516,6 +522,7 @@ func (m Model) onEvent(ev eventMsg) (tea.Model, tea.Cmd) {
 	}
 
 	m.namespaces()
+	m.refreshCurrent()
 
 	if m.mode == modePick && m.pickFor == pickMenu {
 		m.pick.refresh(m.menuItems())
@@ -534,13 +541,15 @@ func (m *Model) menuItems() []pickerItem {
 	items := make([]pickerItem, 0, len(palette)+8)
 
 	sessions, _ := m.api.Sessions(m.ns)
+	names := client.SessionNames(sessions)
+
 	for _, s := range sessions {
 		if s.ID == m.curSessionID {
 			continue
 		}
 
 		item := pickerItem{
-			label: m.sessionLabel(s), text: s.Name, desc: m.sessionDir(s), payload: menuPayload{sess: s},
+			label: m.sessionLabel(s, names), text: names[s.ID], desc: m.sessionDir(s), payload: menuPayload{sess: s},
 		}
 		if s.Incompatible {
 			item.hint = incompatibleHint
@@ -587,15 +596,35 @@ func (m *Model) menuItems() []pickerItem {
 	return items
 }
 
-// sessionLabel is how a session reads as a list row: its name, carrying its
-// namespace in the "*" (all sessions) view where names from different namespaces
-// sit side by side.
-func (m *Model) sessionLabel(s proto.Session) string {
+// sessionLabel is how a session reads as a list row: its label among the listed
+// sessions (see client.SessionNames), carrying its namespace in the "*" (all
+// sessions) view where names from different namespaces sit side by side.
+func (m *Model) sessionLabel(s proto.Session, names map[string]string) string {
+	name := names[s.ID]
 	if m.ns == proto.AllNamespaces {
-		return s.Name + "  (" + m.nsLabel(s.Namespace) + ")"
+		return name + "  (" + m.nsLabel(s.Namespace) + ")"
 	}
 
-	return s.Name
+	return name
+}
+
+// refreshCurrent relabels the session this menu is framed inside, which a rename
+// changes, and so does another session of its namespace taking or giving up the
+// same name.
+func (m *Model) refreshCurrent() {
+	if m.curSession != "" {
+		m.curSession = m.sessionName(m.curSessionNS, m.curSessionID, m.curSession)
+	}
+}
+
+// sessionName is the label of session id (see client.SessionLabel), or name
+// when it can't be looked up.
+func (m *Model) sessionName(ns, id, name string) string {
+	if l, err := client.SessionLabel(m.api, ns, id); err == nil {
+		return l
+	}
+
+	return name
 }
 
 // namespaces lists every namespace, refreshing the labels they are shown with.
@@ -606,7 +635,7 @@ func (m *Model) namespaces() []proto.Namespace {
 	}
 
 	m.nsList = list
-	m.nsNames = client.DisplayNames(list, m.api.Host())
+	m.nsNames = client.DisplayNames(list)
 
 	return list
 }
@@ -650,6 +679,7 @@ func (m *Model) sessionDir(s proto.Session) string {
 // showMenu returns to the main command/session list.
 func (m *Model) showMenu() {
 	m.namespaces()
+	m.refreshCurrent()
 	m.mode = modePick
 	m.pickFor = pickMenu
 	m.pick.setItems(m.menuItems())
@@ -677,13 +707,14 @@ func (m *Model) showSessions(p pickPurpose) bool {
 	}
 
 	items := make([]pickerItem, 0, len(sessions))
+	names := client.SessionNames(sessions)
 
 	for _, s := range sessions {
 		item := pickerItem{
-			label:   m.sessionLabel(s),
-			text:    s.Name,
+			label:   m.sessionLabel(s, names),
+			text:    names[s.ID],
 			desc:    m.sessionDir(s),
-			payload: sessPayload{ns: s.Namespace, id: s.ID, name: s.Name},
+			payload: sessPayload{ns: s.Namespace, id: s.ID, name: s.Name, label: names[s.ID]},
 		}
 		if s.ID == m.curSessionID {
 			item.hint = currentHint
@@ -978,6 +1009,7 @@ func (m Model) WithOrigin(o Origin) Model {
 // shell ($TM_SESSION), and when Ctrl-\ reopens the menu from the relay.
 func (m Model) WithCurrentSession(ns, id, name string) Model {
 	m.curSessionID = id
+	m.curSessionNS = ns
 	m.curSession = name
 
 	// Frame the menu in the current session's namespace too, not just by name. A
@@ -1089,7 +1121,7 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 	switch m.pickFor {
 	case pickRenameSession:
-		m.pendingNS, m.pendingID, m.pendingName = p.ns, p.id, p.name
+		m.pendingNS, m.pendingID, m.pendingName = p.ns, p.id, p.label
 		m.enterInput(inputRenameSession, "Rename session:", p.name)
 	case pickKillSession:
 		return m.killSession(p)
@@ -1249,7 +1281,7 @@ func (m Model) killSession(p sessPayload) (tea.Model, tea.Cmd) {
 
 	m.showMenu()
 
-	return m, m.printNotice(attach.KilledSessionNotice(p.name))
+	return m, m.printNotice(attach.KilledSessionNotice(p.label))
 }
 
 // clearHistory wipes the chosen session's recorded history: the controller asks
@@ -1269,7 +1301,7 @@ func (m Model) clearHistory(p sessPayload) (tea.Model, tea.Cmd) {
 
 	m.showMenu()
 
-	return m, m.printNotice(attach.ClearedHistoryNotice(p.name))
+	return m, m.printNotice(attach.ClearedHistoryNotice(p.label))
 }
 
 // viewHistory records the /history pick and quits so app.Run can page the
@@ -1425,20 +1457,15 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// The header names the session this menu is framed as running inside, so it
-		// has to follow the rename too.
-		if m.pendingID == m.curSessionID {
-			m.curSession = val
-		}
-
+		renamed := m.sessionName(m.pendingNS, m.pendingID, val)
 		old := m.pendingName
-		m.showMenu() // rebuild the list so the session reads by its new name
+		m.showMenu() // rebuild the list, and the header, so the session reads by its new name
 
-		if old == val {
+		if old == renamed {
 			return m, nil // submitted the name it already had: nothing happened, say nothing
 		}
 
-		return m, m.printNotice(attach.RenamedSessionNotice(old, val))
+		return m, m.printNotice(attach.RenamedSessionNotice(old, renamed))
 	case inputRenameNamespace:
 		return m.renameNamespace(val)
 	case inputConnect:

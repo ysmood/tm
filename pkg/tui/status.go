@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/proto"
 )
 
@@ -75,9 +76,16 @@ func (m Model) showStatus() (Model, tea.Cmd) {
 		remotes:       st.Remotes,
 	}
 
+	sessions := make([]proto.Session, 0, len(st.Rows))
+	for _, r := range st.Rows {
+		sessions = append(sessions, r.Session)
+	}
+
+	names := client.SessionNames(sessions)
+
 	for _, r := range st.Rows {
 		s.rows = append(s.rows, statRow{
-			name:    r.Name,
+			name:    names[r.ID],
 			ns:      m.nsLabel(r.Namespace),
 			pid:     r.PID,
 			current: r.ID == m.curSessionID,

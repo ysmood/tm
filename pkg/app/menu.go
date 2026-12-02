@@ -569,7 +569,7 @@ func currentSession(api client.API) menuState {
 	cur := menuState{curID: os.Getenv(config.EnvSession)}
 
 	if s, err := api.Session(os.Getenv(config.EnvNamespace), cur.curID); err == nil {
-		cur.curNS, cur.curName = s.Namespace, s.Name
+		cur.curNS, cur.curName = s.Namespace, sessionName(api, s.Namespace, s.ID)
 	}
 
 	return cur
@@ -684,15 +684,14 @@ func resolveNamespace(api client.API, val string) (string, error) {
 	return ns.ID, nil
 }
 
-// sessionName resolves a session to its name for the in-session header, or ""
-// if the session is gone.
+// sessionName resolves a session to the label it is shown with in the
+// in-session header and the notices — its name, with the start of its id when
+// another session of its namespace shares the name (see client.SessionLabel) —
+// or "" if the session is gone.
 func sessionName(api client.API, ns, id string) string {
-	s, err := api.Session(ns, id)
-	if err != nil {
-		return ""
-	}
+	l, _ := client.SessionLabel(api, ns, id)
 
-	return s.Name
+	return l
 }
 
 // afterAttachError reaps the session whose relay just failed to connect and

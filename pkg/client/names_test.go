@@ -44,11 +44,11 @@ func TestResolveNamespace(t *testing.T) {
 
 	_, _, err = client.ResolveNamespace(list, nsWork)
 	g.Err(err)
-	g.Has(err.Error(), devbox)
+	g.Has(err.Error(), "work (3f2a), work (9c00)")
 }
 
-// Only namespaces that share a name get a suffix: the host they live on, or a
-// short id when the hosts clash too.
+// Only namespaces that share a name get a suffix: the start of their id, long
+// enough to tell them apart, wherever they live.
 func TestDisplayNames(t *testing.T) {
 	g := got.T(t)
 
@@ -57,13 +57,36 @@ func TestDisplayNames(t *testing.T) {
 		{ID: "bbbb1", Name: nsWork, Remote: &proto.Remote{Host: devbox}},
 		{ID: "cccc1", Name: "solo"},
 		{ID: "dddd1", Name: "ubuntu", Remote: &proto.Remote{Host: "vm"}},
-		{ID: "eeee1", Name: "ubuntu", Remote: &proto.Remote{Host: "vm"}},
+		{ID: "dddd2", Name: "ubuntu", Remote: &proto.Remote{Host: "vm"}},
 	}
 
-	names := client.DisplayNames(list, "laptop")
-	g.Eq(names["aaaa1"], "work (laptop)")
-	g.Eq(names["bbbb1"], "work (devbox)")
+	names := client.DisplayNames(list)
+	g.Eq(names["aaaa1"], "work (aaaa)")
+	g.Eq(names["bbbb1"], "work (bbbb)")
 	g.Eq(names["cccc1"], "solo")
-	g.Eq(names["dddd1"], "ubuntu (dddd)")
-	g.Eq(names["eeee1"], "ubuntu (eeee)")
+	g.Eq(names["dddd1"], "ubuntu (dddd1)")
+	g.Eq(names["dddd2"], "ubuntu (dddd2)")
+}
+
+// Sessions that share a name within a namespace get the start of their id; the
+// same name in another namespace is no clash, the namespace tells them apart.
+func TestSessionNames(t *testing.T) {
+	g := got.T(t)
+
+	list := []proto.Session{
+		{ID: "3f2a0000-1111", Namespace: "a", Name: "tm"},
+		{ID: "3f2a0000-2222", Namespace: "a", Name: "tm"},
+		{ID: "9c1e0000", Namespace: "a", Name: "solo"},
+		{ID: "77770000", Namespace: "b", Name: "tm"},
+		{ID: "s1", Namespace: "b", Name: "x"},
+		{ID: "s12345", Namespace: "b", Name: "x"},
+	}
+
+	names := client.SessionNames(list)
+	g.Eq(names["3f2a0000-1111"], "tm (3f2a0000-1)")
+	g.Eq(names["3f2a0000-2222"], "tm (3f2a0000-2)")
+	g.Eq(names["9c1e0000"], "solo")
+	g.Eq(names["77770000"], "tm")
+	g.Eq(names["s1"], "x (s1)")
+	g.Eq(names["s12345"], "x (s123)")
 }

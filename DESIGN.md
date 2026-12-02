@@ -121,8 +121,12 @@ what the system has:
 ## Sessions
 
 - A new session gets a generated name based on the working directory, the git repo, or the current
-  time, which you can edit before entering it. Names are unique within a namespace; renaming only
-  changes the label, the session keeps running.
+  time, which you can edit before entering it. Renaming only changes the label, the session keeps
+  running.
+- Renaming refuses a name another session of the namespace holds. Should two still share one — a
+  name typed for a new session, or the sessions a dropped namespace moved in — each is shown with
+  the start of its id, e.g. `api (3f2a)`, in the menu, `/status` and the notices; typing that picks
+  it.
 - Exiting the shell (`exit`, `Ctrl-D`) ends the session for good and returns you to the menu rather
   than out of tm. `/detach-session` leaves it running.
 - `/kill-session` terminates the shell and removes the session, scrollback and all. The session you
@@ -182,7 +186,8 @@ A namespace groups sessions; the menu shows only the current namespace's session
   candidates listed.
 - Each namespace has a name, which you can change, and a fixed id (a UUID) that its sessions refer
   to it by, so renaming never moves them. Names are unique among your namespaces; should two on
-  screen ever share one, each is shown with where it lives, e.g. `work (devbox)`.
+  screen ever share one (yours and a connected one, say), each is shown with the start of its id,
+  e.g. `work (3f2a)`.
 - Dropping a namespace moves its sessions, still running, to the default namespace. Dropping a
   shared namespace stops sharing it first; dropping one connected from another machine only forgets
   it here.
