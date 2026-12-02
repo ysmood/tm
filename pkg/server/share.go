@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"tailscale.com/tailcfg"
+
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/transport"
 )
@@ -98,51 +100,118 @@ func (s *Server) startShares() {
 func (s *Server) startShare(id string, sec *shareSecret) *share {
 	sh := &share{ns: id, ready: make(chan struct{}), sec: sec, streams: map[*proto.Conn]struct{}{}}
 	s.shares[id] = sh
-	region := sec.Region
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), shareTimeout)
-		defer cancel()
-
-		t, err := transport.Listen(ctx, &sec.Keys, s.topt)
-		if err == nil && sec.Region != region {
-			// The region picked is the address's from now on.
-			err = s.saveSecret(id, sec)
-		}
-
-		s.mu.Lock()
-		current := s.shares[id] == sh && !s.stopping
-		sh.t, sh.err = t, err
-		close(sh.ready)
-		s.mu.Unlock()
-
-		if err != nil {
-			log.Printf("share namespace %s: %v", id, err)
-		}
-
-		if t == nil {
-			return
-		}
-
-		if !current {
-			_ = t.Close()
-
-			return
-		}
-
-		s.broadcast(proto.Event{Kind: proto.EventNamespaces})
-
-		for {
-			nc, err := t.Accept()
-			if err != nil {
-				return
-			}
-
-			go s.serveShared(sh, nc)
-		}
-	}()
+	go s.listenShare(sh)
 
 	return sh
+}
+
+// listenShare brings sh's listener up, then takes the streams that come in
+// through it. One that can't come up — the relay out of reach, as at boot
+// before the network is — is tried again, backing off, for as long as sh is
+// the namespace's share. sh is ready after the first try either way, so
+// whoever shared it hears why it failed, and its state says so until a try
+// succeeds.
+func (s *Server) listenShare(sh *share) {
+	region := sh.sec.Region
+	backoff := time.Second
+
+	for first := true; ; first = false {
+		t, current := s.tryListen(sh, &region, first)
+		if !current {
+			return
+		}
+
+		if t != nil {
+			s.acceptShared(sh, t)
+
+			return
+		}
+
+		if !s.waitRetry(sh, backoff) {
+			return
+		}
+
+		backoff = min(2*backoff, maxBackoff)
+	}
+}
+
+// tryListen tries once to bring sh's listener up, and records how it went on
+// sh: always the first time, which makes sh ready, and after that only while
+// sh is still the namespace's share. It returns the listener, if it came up,
+// and whether sh is still the share: if not, the listener is closed. region is
+// the region last saved for sh's keys, which a listener that picked another
+// saves.
+func (s *Server) tryListen(sh *share, region *tailcfg.DERPRegionID, first bool) (*transport.Share, bool) {
+	sec := sh.sec
+
+	ctx, cancel := context.WithTimeout(context.Background(), shareTimeout)
+	t, err := transport.Listen(ctx, &sec.Keys, s.topt)
+
+	cancel()
+
+	if err == nil && sec.Region != *region {
+		// The region picked is the address's from now on.
+		*region = sec.Region
+		err = s.saveSecret(sh.ns, sec)
+	}
+
+	s.mu.Lock()
+	current := s.shares[sh.ns] == sh && !s.stopping
+
+	if current || first {
+		sh.t, sh.err = t, err
+	}
+
+	if first {
+		close(sh.ready)
+	}
+	s.mu.Unlock()
+
+	if err != nil {
+		log.Printf("share namespace %s: %v", sh.ns, err)
+	}
+
+	if !current {
+		if t != nil {
+			_ = t.Close()
+		}
+
+		return nil, false
+	}
+
+	s.broadcast(proto.Event{Kind: proto.EventNamespaces})
+
+	return t, true
+}
+
+// waitRetry waits d before sh's listener is tried again, reporting false when
+// there is no reason to: the server stopped, or sh is no longer the
+// namespace's share — unshared, rotated, or shared again meanwhile.
+func (s *Server) waitRetry(sh *share, d time.Duration) bool {
+	select {
+	case <-time.After(d):
+	case <-s.stopped:
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.shares[sh.ns] == sh
+}
+
+// acceptShared serves each stream that comes in through sh's listener t,
+// until it is closed.
+func (s *Server) acceptShared(sh *share, t *transport.Share) {
+	for {
+		nc, err := t.Accept()
+		if err != nil {
+			return
+		}
+
+		go s.serveShared(sh, nc)
+	}
 }
 
 // serveShared serves a stream that came in through sh, if the machine that
@@ -234,13 +303,17 @@ func (s *Server) waitShare(sh *share) (string, error) {
 		return "", errors.New("timed out sharing the namespace")
 	}
 
-	if sh.err != nil {
-		return "", sh.err
+	s.mu.Lock()
+	t, err := sh.t, sh.err
+	s.mu.Unlock()
+
+	if err != nil {
+		return "", err
 	}
 
 	s.openWindow(sh)
 
-	return sh.t.Addr(), nil
+	return t.Addr(), nil
 }
 
 // Share shares local namespace id and returns its address, or just returns the
@@ -394,14 +467,18 @@ func (s *Server) cutOff(sh *share, reason string) {
 	go func() {
 		<-sh.ready
 
-		if sh.t != nil {
-			sh.t.StopAccepting()
+		s.mu.Lock()
+		t := sh.t
+		s.mu.Unlock()
+
+		if t != nil {
+			t.StopAccepting()
 		}
 
 		s.byeAndDrain(conns, reason)
 
-		if sh.t != nil {
-			_ = sh.t.Close()
+		if t != nil {
+			_ = t.Close()
 		}
 	}()
 }
@@ -419,25 +496,22 @@ func (s *Server) stopShares() {
 	}
 }
 
-// closeShares shuts every listener down, for a server that is stopping. Their
+// closeShares shuts every listener that is up down, for a server that is
+// stopping: one still coming up closes itself, seeing the server stop. Their
 // streams were told Bye with the rest.
 func (s *Server) closeShares() {
 	s.mu.Lock()
 
-	shares := make([]*share, 0, len(s.shares))
+	listeners := make([]*transport.Share, 0, len(s.shares))
 	for _, sh := range s.shares {
-		shares = append(shares, sh)
+		if sh.t != nil {
+			listeners = append(listeners, sh.t)
+		}
 	}
 	s.mu.Unlock()
 
-	for _, sh := range shares {
-		select {
-		case <-sh.ready:
-			if sh.t != nil {
-				_ = sh.t.Close()
-			}
-		default:
-		}
+	for _, t := range listeners {
+		_ = t.Close()
 	}
 }
 

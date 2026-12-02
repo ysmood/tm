@@ -27,7 +27,8 @@ const (
 	// remoteIdle is how long a remote namespace's tunnel stays up with nothing
 	// using it: no open menu, no attached terminal.
 	remoteIdle = 5 * time.Minute
-	// maxBackoff caps the wait between attempts to reach a remote namespace.
+	// maxBackoff caps the wait between attempts to reach a remote namespace, or
+	// to bring a shared one's listener up.
 	maxBackoff = 30 * time.Second
 )
 

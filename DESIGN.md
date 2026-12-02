@@ -220,6 +220,8 @@ breaks a copy picked up are ignored).
   and forgotten, and the next to connect with the new address is let in — or stops sharing.
 - A namespace keeps its address across server restarts, unless the relay region it names leaves the
   relay list, when it gets a new one.
+- If the relay can't be reached when the server starts — at boot, before the network is up — the
+  namespace shows the error and tm keeps trying, so it comes back once the network does.
 
 ### The connecting side
 

@@ -5,8 +5,13 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -344,4 +349,67 @@ func TestLetInWindowCloses(t *testing.T) {
 
 	_, err = e.remote(addr)
 	e.notLetIn(err)
+}
+
+// unreachableRelay points e's servers and machines at a relay list that can't
+// be fetched, as before the network is up, until reach is called: from then on
+// it serves the real one. Its URL is new, so no copy of the list cached from
+// before stands in for it.
+func (e *shareEnv) unreachableRelay() (reach func()) {
+	var reachable atomic.Bool
+
+	upstream := e.topt.DERPMapURL
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !reachable.Load() {
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+
+			return
+		}
+
+		res, err := http.Get(upstream) //nolint:noctx // a local test server
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+
+			return
+		}
+
+		defer func() { _ = res.Body.Close() }()
+
+		_, _ = io.Copy(w, res.Body)
+	}))
+	e.Cleanup(list.Close)
+
+	e.topt.DERPMapURL = list.URL
+
+	return func() { reachable.Store(true) }
+}
+
+// A namespace left shared whose listener can't come up when the server starts
+// — the relay out of reach, as at boot before the network is — says so, and
+// comes up by itself, at its address, once the relay can be reached.
+func TestShareRetries(t *testing.T) {
+	e := setupShare(t)
+	work := e.work()
+	one := transport.NewIdentity()
+
+	addr, err := e.c.ShareNamespace(work.ID)
+	e.E(err)
+	e.E(e.visitAs(addr, one))
+
+	reach := e.unreachableRelay()
+	e.restart()
+
+	events := e.c.Events()
+
+	for !strings.HasPrefix(e.stateOf(work.ID), "error: ") {
+		<-events
+	}
+
+	reach()
+
+	for e.stateOf(work.ID) != "" {
+		<-events
+	}
+
+	e.E(e.visitAs(addr, one))
 }
