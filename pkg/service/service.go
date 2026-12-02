@@ -42,6 +42,9 @@ type Service struct {
 	// home is the user's home directory, and configDir the user's config
 	// directory: per-user units live under them.
 	home, configDir string
+	// lingerDir is where systemd-logind marks the users it starts a systemd for
+	// at boot, a file each (Linux only).
+	lingerDir string
 	// run runs one of the service manager's commands and returns its output.
 	run func(name string, args ...string) (string, error)
 }
@@ -57,6 +60,10 @@ type State struct {
 	// Loaded is whether the service manager has the service: launchd has it
 	// loaded, systemd has it enabled. Always Installed on Windows.
 	Loaded bool
+	// LingerOff is whether systemd runs the service only from the user's login
+	// to their logout, as lingering is off for them (`loginctl enable-linger`
+	// turns it on). Linux only: always false elsewhere.
+	LingerOff bool
 	// PID is the process id of the server the service manager runs, 0 when it
 	// runs none (or doesn't track one).
 	PID int
@@ -102,6 +109,7 @@ func newService(exe string, p config.Paths, environ []string, home, configDir st
 		Env:       pinnedEnv(p, isDefault, environ),
 		home:      home,
 		configDir: configDir,
+		lingerDir: "/var/lib/systemd/linger",
 		run:       run,
 	}, nil
 }

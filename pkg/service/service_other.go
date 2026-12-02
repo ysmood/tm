@@ -16,6 +16,3 @@ func (s *Service) Uninstall() (bool, error) { return false, ErrUnsupported }
 
 // Status fails: tm knows no service manager on this system.
 func (s *Service) Status() (State, error) { return State{Running: s.running()}, ErrUnsupported }
-
-// Hints is what to tell the user after installing: nothing here.
-func (s *Service) Hints() []string { return nil }

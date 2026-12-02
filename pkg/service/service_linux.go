@@ -73,7 +73,7 @@ func (s *Service) Uninstall() (bool, error) {
 
 // Status reports what is installed and running.
 func (s *Service) Status() (State, error) {
-	st := State{Running: s.running()}
+	st := State{Running: s.running(), LingerOff: !s.lingering()}
 	st.Installed, st.Current = fileState(s.Where(), s.systemdUnit())
 
 	if !st.Installed {
@@ -90,17 +90,16 @@ func (s *Service) Status() (State, error) {
 	return st, nil
 }
 
-// Hints is what to tell the user after installing: that a user's systemd only
-// runs once they log in, unless lingering is on.
-func (s *Service) Hints() []string {
+// lingering reports whether the user's systemd runs from boot to shutdown,
+// rather than from their login to their logout. Not knowing who the user is,
+// it says yes, so tm doesn't advise on what it couldn't check.
+func (s *Service) lingering() bool {
 	u, err := user.Current()
 	if err != nil {
-		return nil
+		return true
 	}
 
-	if _, err := os.Stat(filepath.Join("/var/lib/systemd/linger", u.Username)); err == nil {
-		return nil
-	}
+	_, err = os.Stat(filepath.Join(s.lingerDir, u.Username))
 
-	return []string{"To start it at boot rather than at login, run: loginctl enable-linger"}
+	return err == nil
 }

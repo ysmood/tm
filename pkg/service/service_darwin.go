@@ -112,6 +112,3 @@ func (s *Service) loaded() bool {
 
 	return err == nil
 }
-
-// Hints is what to tell the user after installing: nothing on macOS.
-func (s *Service) Hints() []string { return nil }

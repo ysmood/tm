@@ -88,6 +88,3 @@ func (s *Service) Status() (State, error) {
 
 	return st, nil
 }
-
-// Hints is what to tell the user after installing: nothing on Windows.
-func (s *Service) Hints() []string { return nil }

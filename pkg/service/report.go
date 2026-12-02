@@ -67,8 +67,16 @@ func (s *Service) install() ([]string, error) {
 		lines = append(lines, "The tm server starts at login from now on, and is running.")
 	}
 
-	return append(lines, s.Hints()...), nil
+	if before.LingerOff {
+		lines = append(lines, enableLinger)
+	}
+
+	return lines, nil
 }
+
+// enableLinger is the advice for a user whose systemd runs only while they are
+// logged in.
+const enableLinger = "To start the server at boot, and keep it running after you log out, run: loginctl enable-linger"
 
 // uninstall removes the service. The server the service manager ran ends as if
 // it crashed, so whatever was attached reconnects to a server started on
@@ -90,6 +98,8 @@ func (s *Service) uninstall() ([]string, error) {
 }
 
 // statusLines says whether the service is installed, and whether a server runs.
+// On Linux it also says when the user's systemd runs only while they are logged
+// in, and how to have it run from boot.
 func (s *Service) statusLines() ([]string, error) {
 	st, err := s.Status()
 	if err != nil {
@@ -116,8 +126,16 @@ func (s *Service) statusLines() ([]string, error) {
 		lines = append(lines, "server   not running")
 	}
 
+	if st.Installed && st.LingerOff {
+		lines = append(lines, "linger   not enabled: the server starts at login and stops at logout")
+	}
+
 	if st.Installed && !st.Current {
 		lines = append(lines, "The service was installed from another tm binary or version: install it again to update it.")
+	}
+
+	if st.Installed && st.LingerOff {
+		lines = append(lines, enableLinger)
 	}
 
 	return lines, nil

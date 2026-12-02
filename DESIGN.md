@@ -92,7 +92,8 @@ what the system has:
   out of date.
 - A service is per `TM_HOME`: another home's is named `tm-<hash>` instead of `tm`.
 - On Linux, a user's systemd runs from login to logout. To start the server at boot, before you
-  log in, and keep it after you log out, run `loginctl enable-linger`.
+  log in, and keep it after you log out, run `loginctl enable-linger`; `tm service` says when
+  lingering is off.
 - The service only starts the server; the server is the same as one `tm` started. On macOS and
   Linux, stopping the service (`systemctl --user stop tm`, uninstalling it) ends the server the way
   a crash does, so the sessions keep running and a new server takes over. `tm server --stop` stops

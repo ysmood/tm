@@ -25,6 +25,7 @@ func testService(t *testing.T, homeName string, environ []string) (*Service, *fa
 
 	f := &fakeManager{}
 	s.run = f.run
+	s.lingerDir = filepath.Join(home, "linger")
 
 	return s, f
 }

@@ -2,6 +2,8 @@ package service
 
 import (
 	"os"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,9 +40,10 @@ func TestInstallSystemd(t *testing.T) {
 
 	st, err := s.Status()
 	g.E(err)
-	g.Eq(st, State{Installed: true, Current: true, Loaded: true, PID: 4321})
+	g.Eq(st, State{Installed: true, Current: true, Loaded: true, LingerOff: true, PID: 4321})
 
 	f.calls = nil
+
 	g.E(s.Install())
 	g.Eq(f.calls, []string{"systemctl --user enable tm.service", "systemctl --user start tm.service"})
 
@@ -56,4 +59,47 @@ func TestInstallSystemd(t *testing.T) {
 	removed, err = s.Uninstall()
 	g.E(err)
 	g.False(removed)
+}
+
+// Once the service is installed, its status says when the user's systemd runs
+// only while they are logged in, and how to have it run from boot.
+func TestStatusLinger(t *testing.T) {
+	g := got.T(t)
+
+	s, f := testService(t, ".tm", nil)
+	f.answer = func(call string) (string, error) {
+		if strings.Contains(call, " is-enabled ") {
+			return "enabled", nil
+		}
+
+		return "", nil
+	}
+
+	const stopped = "server   not running"
+
+	lines, err := s.Run(ActionStatus)
+	g.E(err)
+	g.Eq(lines, []string{"service  not installed", stopped})
+
+	g.E(s.installFile(s.Where(), s.systemdUnit()))
+
+	enabled := "service  " + s.Where() + " (systemd, enabled)"
+
+	lines, err = s.Run(ActionStatus)
+	g.E(err)
+	g.Eq(lines, []string{
+		enabled,
+		stopped,
+		"linger   not enabled: the server starts at login and stops at logout",
+		enableLinger,
+	})
+
+	u, err := user.Current()
+	g.E(err)
+	g.E(os.MkdirAll(s.lingerDir, 0o755))
+	g.E(os.WriteFile(filepath.Join(s.lingerDir, u.Username), nil, 0o600))
+
+	lines, err = s.Run(ActionStatus)
+	g.E(err)
+	g.Eq(lines, []string{enabled, stopped})
 }
