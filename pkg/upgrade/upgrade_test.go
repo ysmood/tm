@@ -48,7 +48,10 @@ func (r release) serve(g got.G) string {
 			hexSum = r.sum
 		}
 
-		sums.WriteString(hexSum + "  " + name + "\n")
+		sums.WriteString(hexSum)
+		sums.WriteString("  ")
+		sums.WriteString(name)
+		sums.WriteString("\n")
 	}
 
 	mux := http.NewServeMux()

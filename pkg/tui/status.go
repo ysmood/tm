@@ -131,7 +131,8 @@ func (m Model) viewStatus(now time.Time) string {
 	b.WriteString("\n")
 
 	if len(s.rows) == 0 {
-		b.WriteString("  " + th.dim.Render("none"))
+		b.WriteString("  ")
+		b.WriteString(th.dim.Render("none"))
 	} else {
 		b.WriteString(m.statusTable(now))
 	}
@@ -211,9 +212,11 @@ func columns(cells [][]string, alignRight func(col int) bool) []string {
 
 			pad := strings.Repeat(" ", widths[j]-lipgloss.Width(c))
 			if alignRight(j) {
-				b.WriteString(pad + c)
+				b.WriteString(pad)
+				b.WriteString(c)
 			} else {
-				b.WriteString(c + pad)
+				b.WriteString(c)
+				b.WriteString(pad)
 			}
 		}
 
