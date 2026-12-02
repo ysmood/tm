@@ -23,7 +23,7 @@ func TestPasteFilters(t *testing.T) {
 	tm.write("\x1b[200~beta\n\x1b[201~" + keyEnter)
 	tm.mustFrom(mark, enteredMsg)
 
-	entered := enteredMsg + " beta]"
+	entered := enteredMsg + " beta,"
 	screen := tm.waitScreen(func(v *vt) bool { return strings.Contains(v.visible(), entered) })
 	tm.Desc("the pasted session must be the one attached:\n%s", screen.visible()).
 		Has(screen.visible(), entered)

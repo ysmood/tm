@@ -32,8 +32,12 @@ func noticeLine(before, name, after string) string {
 }
 
 // EnteredNotice is shown when the terminal attaches to session name from the
-// top-level menu (a fresh attach, as opposed to switching between sessions).
-func EnteredNotice(name string) []byte { return notice("[tm entered session ", name, "]") }
+// top-level menu (a fresh attach, as opposed to switching between sessions). It
+// names the key that opens the menu over the session, since the session's
+// screen gives no other hint of how to get back to tm.
+func EnteredNotice(name string) []byte {
+	return notice("[tm entered session ", name, ", press Ctrl+\\ to open the menu]")
+}
 
 // SwitchedNotice is shown after the terminal switches to session name.
 func SwitchedNotice(name string) []byte { return notice("[tm switched to session ", name, "]") }

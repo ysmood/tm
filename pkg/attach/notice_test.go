@@ -19,3 +19,11 @@ func TestExitedNotice(t *testing.T) {
 		g.Eq(ansi.Strip(string(ExitedNotice(n))), want)
 	}
 }
+
+// Entering a session says how to open the menu over it.
+func TestEnteredNotice(t *testing.T) {
+	g := got.T(t)
+
+	g.Eq(ansi.Strip(string(EnteredNotice("ysmood/tm"))),
+		"[tm entered session ysmood/tm, press Ctrl+\\ to open the menu]\r\n")
+}
