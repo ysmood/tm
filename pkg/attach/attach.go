@@ -144,6 +144,13 @@ type Options struct {
 	// status notice printed if that session's shell exits. It is empty when the
 	// name is unknown, which suppresses the notice.
 	Name string
+	// Host is the session this relay runs inside, for a tm nested in a session's
+	// shell: a switch to it ends the relay (OutcomeHost) instead, since
+	// attaching a session from inside itself would echo its output forever.
+	Host string
+	// OnSwitch, when set, is told each session a switch moves the relay to, so
+	// the caller knows which one the terminal is on when the relay stops.
+	OnSwitch func(ns, id string)
 }
 
 // Outcome reports why the relay stopped, so the caller (app.Run) can decide what
@@ -165,6 +172,9 @@ const (
 	// --stop`). The sessions keep running, but nothing restarts the server until
 	// tm runs again, so the caller leaves tm.
 	OutcomeServerStopped
+	// OutcomeHost means a session asked to switch to the one this relay runs
+	// inside (Options.Host): the caller leaves tm, which is that switch.
+	OutcomeHost
 )
 
 // outcomeLost is a session whose stream ended with neither an Exit nor a Bye:
@@ -233,6 +243,11 @@ type relay struct {
 	// set just before the input-ended channel closes, which the reader of that
 	// channel synchronizes with, so a plain Load sees the right value.
 	menu atomic.Bool
+
+	// inner records that a tm runs inside the current session's shell (the
+	// server says so with MsgInnerTM): the menu key is then passed through to it
+	// instead of opening this relay's menu, so the innermost tm's menu opens.
+	inner atomic.Bool
 
 	// alt records whether the current session has the outer terminal in the
 	// alternate screen buffer, tracked from the forwarded output. It decides whether
@@ -338,16 +353,32 @@ func runRelay(
 			return oc, r.alt.Load(), nil
 		}
 
-		announceSwitch(out, next)
-
-		// The target's window is redrawn: switching moves the terminal to a session
-		// whose screen is not the one currently up.
-		if next.NS != "" {
-			ns = next.NS
+		if opt.Host != "" && next.ID == opt.Host {
+			return OutcomeHost, r.alt.Load(), nil
 		}
 
-		id, opt.Replay, curName = next.ID, true, next.Name
+		ns, id, curName = moveTo(out, &opt, ns, next), next.ID, next.Name
 	}
+}
+
+// moveTo readies the relay, on a session of namespace ns, for switching to
+// next, and returns next's namespace: the terminal is reset and the switch
+// noted, the target's window is to be redrawn — its screen is not the one up —
+// and opt.OnSwitch is told.
+func moveTo(out io.Writer, opt *Options, ns string, next *proto.SwitchTarget) string {
+	announceSwitch(out, next)
+
+	if next.NS != "" {
+		ns = next.NS
+	}
+
+	opt.Replay = true
+
+	if opt.OnSwitch != nil {
+		opt.OnSwitch(ns, next.ID)
+	}
+
+	return ns
 }
 
 // rawTerminal puts the relay's terminal into raw mode and returns the teardown
@@ -417,6 +448,7 @@ func (r *relay) session(
 
 	defer func() { _ = c.Close() }()
 
+	r.inner.Store(false) // the server says so again for this stream if need be
 	r.setConn(c)
 
 	stopResize := watchResize(c)
@@ -538,6 +570,8 @@ func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
 			}
 
 			return streamEnd{bye: string(payload)}
+		case proto.MsgInnerTM:
+			r.inner.Store(len(payload) > 0 && payload[0] != 0)
 		case proto.MsgResync:
 			// This terminal fell behind and missed output; a paint of the session's
 			// screen follows. Reset the terminal the way a switch does, so the paint
@@ -640,10 +674,11 @@ func (r *relay) inputLoop(in io.Reader, ended <-chan struct{}, onEnd func()) {
 // session connection, stopping at the menu key in any of its encodings (see
 // menuKeySeqs) — the bytes before the key are still forwarded, and the menu
 // flag is set before the caller signals end, so the ended-channel reader sees
-// it. It reports whether the input loop should stop.
+// it. While a tm runs inside the session the key is forwarded like the rest,
+// for that tm to open its menu. It reports whether the input loop should stop.
 func (r *relay) forwardInput(data []byte) (stop bool) {
 	i := findMenuKey(data)
-	if i < 0 {
+	if i < 0 || r.inner.Load() {
 		r.sendInput(data)
 
 		return false

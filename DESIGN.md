@@ -107,6 +107,9 @@ what the system has:
 - Inside a session, `Ctrl-\` opens the menu over it. `esc` resumes the session right where you
   left off; `Ctrl-\` again (`/detach-session`) detaches back to the top-level menu, the session
   still running. At the top level, `esc`, `Ctrl-D` or `Ctrl-\` leave tm (`/exit`).
+- `tm` run inside a session opens its menu inline there, framed in that session. While it runs,
+  `Ctrl-\` is its: the key goes to the innermost tm, so it closes that menu rather than opening the
+  outer one.
 - Leaving tm prints how many sessions it left running, e.g. `[tm exited, 2 sessions still running]`.
 - Every change a command makes is noted above the menu — `[tm renamed session <old> → <new>]`,
   `[tm killed session <name>]`, … — the same way tm notes attaching, switching and detaching, so
@@ -148,7 +151,8 @@ what the system has:
 - If the session is inside a full-screen app (lazygit, vim, htop, …), attaching hands the terminal
   back to it: the app's screen and modes are restored and the app is prompted to repaint, so you
   land back in its UI rather than on a mix of history and stale paint.
-- Picking a session while inside one switches to it instead of nesting.
+- Picking a session while inside one switches to it instead of nesting — unless the terminal can't
+  reach it (see [Reaching further](#reaching-further)).
 - Any number of terminals can attach to the same session at once — from other windows, or other
   machines. They all show the same shell, and whatever any of them types goes to it. The session
   takes the size of the terminal that was active last (typing, attaching or resizing), so a
@@ -237,6 +241,22 @@ A connected namespace is listed in `/use-namespace` with the machine it lives on
   address was rotated or it stopped being shared, it stays offline until you `/connect` again with
   the new address. If the other machine didn't let this one in, `/connect` says so.
 - The `*` namespace lists only this machine's sessions.
+
+### Reaching further
+
+A machine let into a namespace gets real shells on the sharing machine, so it can reach whatever
+that machine reaches, the way ssh does: run `tm` in one of the namespace's sessions, and its menu
+is the sharing machine's, with all of its namespaces — the ones it connected from elsewhere too.
+
+- Picking a session of the namespace you came in through switches to it, as anywhere. Picking one
+  outside it starts a tm nested in the session you ran `tm` in, attached to the one you picked:
+  your terminal shows that session through the one it is in. It chains: run `tm` in that session to
+  go one machine further.
+- `Ctrl-\` goes to the innermost tm, so it opens the nested tm's menu. Leaving that tm (`/exit`)
+  takes you back to the session it runs in, and from there `Ctrl-\` is the outer tm's again.
+  Picking that session in the nested tm's menu leaves it the same way.
+- Each nested tm is one more terminal in between, so keystrokes take one more hop, and the session
+  it runs in records the nested session's output in its own history too.
 
 ## Status
 

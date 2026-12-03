@@ -29,9 +29,10 @@ func Run() error {
 	defer func() { _ = api.Close() }()
 
 	// Inside a session this tm has no relay of its own: picking a session hands the
-	// outer relay over via the worker, so there is no menu/relay loop to run here.
-	if os.Getenv(config.EnvSession) != "" {
-		return runInSession(api)
+	// outer relay over via the worker — unless that relay can't reach it, when
+	// this tm attaches it itself, nested (see runInSession).
+	if host := os.Getenv(config.EnvSession); host != "" {
+		return runInSession(api, host)
 	}
 
 	return runMenu(api)
@@ -122,9 +123,27 @@ func pickTarget(
 // scrollback — sane, and the relay resets the terminal itself whenever it hands
 // it back.
 func runMenu(api client.API) error {
+	return menuLoop(api, menuState{}, "", "")
+}
+
+// menuLoop is runMenu, for a tm nested inside session host's shell too (see
+// runNested): it attaches session firstNS/firstID before the first menu, when
+// one is given, and leaves tm — back to host's shell — instead of attaching
+// host, which would show the session inside itself.
+func menuLoop(api client.API, host menuState, firstNS, firstID string) error {
 	var cur menuState // the session the relay is (or just was) on; empty at the top level
 
 	ns, status := startNamespace(api)
+
+	if firstID != "" {
+		next, done := relayTo(api, cur, firstNS, firstID, true, host)
+		if done {
+			return nil
+		}
+
+		cur = next
+		status, cur.status = cur.status, ""
+	}
 
 	for {
 		// Keep the inline picker from swallowing the shell's prompt (see promptGuard).
@@ -140,50 +159,50 @@ func runMenu(api client.API) error {
 
 		guard.restorePrompt(menu.Notices())
 
-		status = ""
-
 		// /rename-session may have renamed the session this menu was framed as
 		// running inside, so re-read its name before the notices below quote it.
 		if cur.curID != "" {
 			cur.curName = sessionName(api, cur.curNS, cur.curID)
 		}
 
-		if next, handled, leave := menuAction(api, res, cur); leave {
+		next, leave := afterMenu(api, res, cur, host)
+		if leave {
 			return nil
-		} else if handled {
-			cur = next
-			status, cur.status = cur.status, ""
-
-			continue
-		}
-
-		targetID, replay, leave, toMenu := pickTarget(res, cur.curID, cur.curAlt)
-
-		if toMenu || leave {
-			noteMenuExit(api, cur.curName, toMenu)
-
-			if leave {
-				return nil
-			}
-
-			cur = menuState{}
-
-			continue
-		}
-
-		targetNS := res.NS
-		if targetID == cur.curID {
-			targetNS = cur.curNS
-		}
-
-		next, done := relayTo(api, cur, targetNS, targetID, replay)
-		if done {
-			return nil // local input ended (the terminal went away): leave tm
 		}
 
 		cur = next
 		status, cur.status = cur.status, ""
 	}
+}
+
+// afterMenu carries out what the menu resolved to, res, from the framing cur it
+// opened with, and returns the next menu's framing; leave reports that tm
+// leaves — for the launching shell, or a nested tm for host's.
+func afterMenu(api client.API, res tui.Result, cur, host menuState) (next menuState, leave bool) {
+	if next, handled, leave := menuAction(api, res, cur); handled || leave {
+		return next, leave
+	}
+
+	targetID, replay, leave, toMenu := pickTarget(res, cur.curID, cur.curAlt)
+
+	if toMenu || leave {
+		noteMenuExit(api, cur.curName, toMenu)
+
+		return menuState{}, leave
+	}
+
+	targetNS := res.NS
+	if targetID == cur.curID {
+		targetNS = cur.curNS
+	}
+
+	if host.curID != "" && targetID == host.curID {
+		backToHost(cur, host)
+
+		return menuState{}, true
+	}
+
+	return relayTo(api, cur, targetNS, targetID, replay, host)
 }
 
 // menuAction carries out the menu results that are neither an attach nor a
@@ -240,18 +259,43 @@ func menuAction(api client.API, res tui.Result, cur menuState) (next menuState, 
 
 // relayTo runs the relay on session targetNS/targetID, moving to it from cur
 // (the session the menu sat over, if any), and returns the menu's next framing;
-// done reports that local input ended, so tm should leave.
-func relayTo(api client.API, cur menuState, targetNS, targetID string, replay bool) (menuState, bool) {
+// done reports that tm should leave: local input ended, or — for a tm nested
+// in session host — a switch to host asked for it.
+func relayTo(
+	api client.API, cur menuState, targetNS, targetID string, replay bool, host menuState,
+) (menuState, bool) {
 	targetName := sessionName(api, targetNS, targetID)
 	announceAttach(cur.curID, targetID, targetName)
 
 	// curAlt seeds the relay's alt-screen tracking for a resume (no replay,
 	// so nothing re-establishes it): the session may still be inside a
-	// full-screen app that stays quiet until the next detach.
-	outcome, alt, aerr := attach.Run(api, targetNS, targetID,
-		attach.Options{Replay: replay, InAltScreen: cur.curAlt, Name: targetName})
+	// full-screen app that stays quiet until the next detach. A tm run inside
+	// the session may switch the relay elsewhere; the menu then frames that one.
+	outcome, alt, aerr := attach.Run(api, targetNS, targetID, attach.Options{
+		Replay: replay, InAltScreen: cur.curAlt, Name: targetName, Host: host.curID,
+		OnSwitch: func(ns, id string) { targetNS, targetID = ns, id },
+	})
+
+	if outcome == attach.OutcomeHost && aerr == nil {
+		// The relay reset the terminal on its way out.
+		_, _ = os.Stdout.Write(attach.SwitchedNotice(host.curName))
+
+		return menuState{}, true
+	}
 
 	return afterRelay(api, targetNS, targetID, alt, outcome, aerr)
+}
+
+// backToHost leaves a tm nested in session host's shell for that shell, which
+// is what picking host means there: the terminal is reset as a switch resets it
+// — when the menu sat over a session, whose screen is still up — and the
+// switch is noted.
+func backToHost(cur, host menuState) {
+	if cur.curID != "" {
+		_, _ = os.Stdout.Write(attach.RestoreFor(cur.curAlt))
+	}
+
+	_, _ = os.Stdout.Write(attach.SwitchedNotice(host.curName))
 }
 
 // menuState is the framing the menu loop reopens with after a relay run: the
@@ -502,12 +546,23 @@ func (g promptGuard) restorePrompt(notices []string) {
 	_, _ = os.Stdout.Write([]byte(b.String()))
 }
 
-// runInSession handles tm launched from inside a session's shell. The menu here
-// drives the outer relay: picking another session asks the current session's
-// worker to hand that relay over (a switch), while esc or /detach-session just
-// leaves this inner tm, dropping back into the session. There is no relay to run
-// in this process, so unlike runMenu it never attaches.
-func runInSession(api client.API) error {
+// runInSession handles tm launched from inside session host's shell. The menu
+// here drives the outer relay: picking another session asks the current
+// session's worker to hand that relay over (a switch), while esc or
+// /detach-session just leaves this inner tm, dropping back into the session.
+//
+// A relay that came in through a shared namespace can't reach a session outside
+// it, so the server refuses such a switch, and this tm attaches the session
+// itself, nested in host's shell, the way ssh runs a shell inside another (see
+// runNested). Either way, while it runs it holds the menu key: the terminals
+// attached to host pass Ctrl-\ through to it, so the menu that opens is the
+// innermost tm's.
+func runInSession(api *client.Client, host string) error {
+	// An older server doesn't know the request; the outer relay keeps the key.
+	_ = api.Hold(host)
+
+	defer func() { _ = api.Release() }()
+
 	cur := currentSession(api)
 
 	// The worker sets TM_NAMESPACE to the session's namespace, which the menu
@@ -525,7 +580,13 @@ func runInSession(api client.API) error {
 		// Hand the relay to the target. Non-fatal — if the current session's worker
 		// can't be reached the user just stays put.
 		tgt := proto.SwitchTarget{NS: res.NS, ID: res.ID, Name: sessionName(api, res.NS, res.ID)}
-		if serr := api.SwitchSession(cur.curID, tgt); serr != nil {
+
+		serr := api.SwitchSession(cur.curID, tgt)
+		if proto.IsOutOfReach(serr) {
+			return runNested(api, cur, res.NS, res.ID)
+		}
+
+		if serr != nil {
 			fmt.Fprintln(os.Stderr, "tm: switch session:", serr)
 		}
 	}
@@ -560,6 +621,17 @@ func runInSession(api client.API) error {
 	}
 
 	return nil
+}
+
+// runNested runs tm nested inside the shell of session host, on its terminal,
+// starting attached to session ns/id: the terminal outside reached host through
+// a shared namespace and can't reach ns/id itself. It is a whole tm, menu and
+// relay, like one run from a plain shell; leaving it — or picking host — returns
+// to host's shell.
+func runNested(api client.API, host menuState, ns, id string) error {
+	host.curID = os.Getenv(config.EnvSession) // even when host's record is gone
+
+	return menuLoop(api, host, ns, id)
 }
 
 // currentSession is the session this tm runs inside, from the marker the worker

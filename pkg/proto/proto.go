@@ -93,6 +93,11 @@ const (
 	// it resets its terminal, and a paint of the session's screen follows. No
 	// payload.
 	MsgResync
+	// MsgInnerTM tells an attached client whether a tm runs inside the
+	// session's shell (payload 1) or has left it (0). While one does, the client
+	// passes the menu key through to the session, so the menu that opens is the
+	// innermost tm's. The server sends it.
+	MsgInnerTM
 )
 
 // Attach is the payload of a MsgAttach frame: the session to attach to (its

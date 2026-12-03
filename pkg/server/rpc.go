@@ -108,6 +108,14 @@ func (s *Server) handle(c *proto.Conn, req proto.Request, scope string) (any, er
 		return s.status(a.NS, scope)
 	case proto.OpNamespacesList:
 		return s.namespaces(scope)
+	case proto.OpSessionsHold:
+		s.hold(a.ID, c)
+
+		return true, nil
+	case proto.OpSessionsRelease:
+		s.release(a.ID, c)
+
+		return true, nil
 	}
 
 	if res, ok, err := s.handleNamespaces(req.Op, a); ok {
@@ -309,6 +317,12 @@ func (s *Server) handleSessions(op string, a proto.Args) (any, error) {
 	case proto.OpSessionsSwitch:
 		if a.Target == nil {
 			return nil, errors.New("switch: no target")
+		}
+
+		// copyScoped would turn the switch into a notice; refusing it here
+		// instead lets the tm that asked attach the target itself.
+		if !s.reaches(a.ID, a.Target.NS) {
+			return nil, errors.New(proto.OutOfReach)
 		}
 
 		return nil, s.core.SwitchSession(a.ID, *a.Target)

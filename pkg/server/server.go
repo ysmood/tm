@@ -44,7 +44,12 @@ type Server struct {
 	// its address is shown: letInWindow, but tests can't wait that long.
 	window time.Duration
 	// remotes is each remote namespace being followed, by id (see remote.go).
-	remotes  map[string]*remote
+	remotes map[string]*remote
+	// terms is the terminals attached to each local session and the tms
+	// running inside it, by session id (see terms.go). innerMu keeps the news
+	// of those tms reaching each terminal in the order it happened.
+	terms    map[string]*terms
+	innerMu  sync.Mutex
 	stopping bool
 	// restarting is set when the server stops to restart (see Restart).
 	restarting bool
@@ -141,6 +146,7 @@ func New(core *Core) *Server {
 		shares:       map[string]*share{},
 		window:       letInWindow,
 		remotes:      map[string]*remote{},
+		terms:        map[string]*terms{},
 		stopped:      make(chan struct{}),
 	}
 }
@@ -446,6 +452,7 @@ func (s *Server) serveConn(nc net.Conn, scope string) {
 	switch h.Kind {
 	case proto.KindRPC:
 		s.serveRPC(c, scope)
+		s.releaseAll(c)
 	case proto.KindAttach:
 		s.serveAttach(c, scope)
 	case proto.KindHistory:
@@ -562,8 +569,19 @@ func (s *Server) serveAttach(c *proto.Conn, scope string) {
 		return
 	}
 
+	s.relayLocal(c, wc, att.ID, scope)
+}
+
+// relayLocal copies frames both ways between terminal c, which came in through
+// scope, and session id's worker on wc, keeping track of the terminal meanwhile
+// (see terms.go). A worker that goes away without saying Exit took its session
+// with it, so the terminal is told the session exited.
+func (s *Server) relayLocal(c, wc *proto.Conn, id, scope string) {
+	s.addTerm(id, c, scope)
+	defer s.dropTerm(id, c)
+
 	go func() {
-		copyFrames(wc, c)
+		s.copyInput(wc, c, id)
 		_ = wc.Close()
 	}()
 
@@ -594,6 +612,29 @@ func copyFrames(dst, src *proto.Conn) (exited bool) {
 
 		if dst.Write(mt, payload) != nil {
 			return exited
+		}
+	}
+}
+
+// copyInput copies a terminal's frames to session id's worker, as copyFrames
+// does, noting when it types or resizes: the worker hands a switch to the
+// terminal that typed last, and reaches must know which one that is.
+func (s *Server) copyInput(dst, src *proto.Conn, id string) {
+	for {
+		mt, payload, err := src.Read()
+		if err != nil {
+			return
+		}
+
+		switch mt {
+		case proto.MsgInput:
+			s.noteTerm(id, src, true)
+		case proto.MsgResize:
+			s.noteTerm(id, src, false)
+		}
+
+		if dst.Write(mt, payload) != nil {
+			return
 		}
 	}
 }

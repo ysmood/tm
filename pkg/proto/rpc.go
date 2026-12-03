@@ -65,6 +65,11 @@ const (
 	OpSessionsClear   = "sessions.clear"
 	OpSessionsSwitch  = "sessions.switch"
 	OpSessionsReap    = "sessions.reap"
+	// OpSessionsHold tells the server a tm runs inside session Args.ID, until
+	// OpSessionsRelease or the end of the rpc stream: the terminals attached to
+	// the session pass the menu key through to it (see MsgInnerTM).
+	OpSessionsHold    = "sessions.hold"
+	OpSessionsRelease = "sessions.release"
 
 	OpStatus        = "status"
 	OpServerStop    = "server.stop"

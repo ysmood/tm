@@ -38,6 +38,9 @@ type Client struct {
 	host    string
 	events  chan proto.Event
 	stopped error
+	// held is the session this client told the server it runs inside (see
+	// Hold), told again whenever the rpc stream is reopened.
+	held string
 }
 
 var (
@@ -135,6 +138,10 @@ func (c *Client) stream() (*rpcStream, error) {
 		_, _ = r.send(proto.OpSubscribe, proto.Args{})
 	}
 
+	if c.held != "" {
+		_, _ = r.send(proto.OpSessionsHold, proto.Args{ID: c.held})
+	}
+
 	return r, nil
 }
 
@@ -192,14 +199,15 @@ func (c *Client) readLoop(r *rpcStream) {
 	}
 }
 
-// lost reopens the rpc stream of a client that subscribed to events, so they
-// keep coming once a crashed server is back. A request does the same on its own.
+// lost reopens the rpc stream of a client that subscribed to events, or holds
+// a session, so they keep coming — and it keeps holding — once a crashed server
+// is back. A request does the same on its own.
 func (c *Client) lost() {
 	c.mu.Lock()
-	subscribed := c.events != nil && c.stopped == nil
+	reopen := (c.events != nil || c.held != "") && c.stopped == nil
 	c.mu.Unlock()
 
-	if subscribed {
+	if reopen {
 		go func() {
 			if _, err := c.stream(); err == nil {
 				c.push(proto.Event{Kind: proto.EventSessions})
@@ -458,6 +466,33 @@ func (c *Client) ClearHistory(ns, id string) error {
 // SwitchSession asks the relay attached to session from to move to the target.
 func (c *Client) SwitchSession(from string, to proto.SwitchTarget) error {
 	return c.call(proto.OpSessionsSwitch, proto.Args{ID: from, Target: &to}, nil)
+}
+
+// Hold tells the server that this tm runs inside session id, until Release or
+// this client closes: the terminals attached to the session pass the menu key
+// through to it, so the menu that opens is this tm's. The server has told them
+// by the time it returns.
+func (c *Client) Hold(id string) error {
+	c.mu.Lock()
+	c.held = id
+	c.mu.Unlock()
+
+	return c.call(proto.OpSessionsHold, proto.Args{ID: id}, nil)
+}
+
+// Release undoes Hold: the session's terminals open their own menu on the menu
+// key again. The server has told them by the time it returns.
+func (c *Client) Release() error {
+	c.mu.Lock()
+	id := c.held
+	c.held = ""
+	c.mu.Unlock()
+
+	if id == "" {
+		return nil
+	}
+
+	return c.call(proto.OpSessionsRelease, proto.Args{ID: id}, nil)
 }
 
 // Reap removes the sessions whose process has died and reports how many.

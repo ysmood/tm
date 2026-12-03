@@ -144,6 +144,19 @@ type RemoteError struct{ Msg string }
 
 func (e *RemoteError) Error() string { return e.Msg }
 
+// OutOfReach is what a switch is refused with when the terminal it would move
+// came in through a shared namespace and the target lies outside it. The tm
+// that asked then attaches the target itself, nested in its session, the way
+// ssh runs a shell inside another.
+const OutOfReach = "the terminal can't reach that session"
+
+// IsOutOfReach reports whether err is a switch refused with OutOfReach.
+func IsOutOfReach(err error) bool {
+	var re *RemoteError
+
+	return errors.As(err, &re) && re.Msg == OutOfReach
+}
+
 // ByeError is a stream the other end closed on purpose, with a Bye.
 type ByeError struct{ Reason string }
 
