@@ -72,9 +72,12 @@ func (m *Model) showService() {
 	}
 
 	items := []pickerItem{
-		{label: "status", desc: "is it installed, and is the server running?", payload: service.ActionStatus},
 		{
-			label: "install", desc: "start the server at login, with " + m.svc.Manager(),
+			label: "status", desc: "is it installed, and is the server running?", key: "service:status",
+			payload: service.ActionStatus,
+		},
+		{
+			label: "install", desc: "start the server at login, with " + m.svc.Manager(), key: "service:install",
 			hint: installHint, payload: service.ActionInstall,
 		},
 		{

@@ -45,7 +45,7 @@ func (m *Model) showShare() {
 	if ns.Shared {
 		items = []pickerItem{
 			{
-				label: "show the address of " + label, text: "show address",
+				label: "show the address of " + label, text: "show address", key: "share:show",
 				hint: "lets in one more machine", payload: shareShow,
 			},
 			{
@@ -56,7 +56,7 @@ func (m *Model) showShare() {
 		}
 	} else {
 		items = []pickerItem{{
-			label: "share " + label, text: "share", hint: "machines you let in can use its shells",
+			label: "share " + label, text: "share", key: "share:start", hint: "machines you let in can use its shells",
 			payload: shareStart,
 		}}
 	}

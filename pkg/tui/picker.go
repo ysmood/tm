@@ -2,6 +2,7 @@ package tui
 
 import (
 	"io"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/list"
@@ -36,8 +37,11 @@ type pickerItem struct {
 	// refilter, so a row's shortcut hint can react to what is typed (see the
 	// /exit row in menuItems).
 	hintFn func(query string) string
-	// recent is how recently the item was used: 1 for the most recent, 0 for
-	// one not used lately (see rankItems).
+	// key names what the row stands for — a session, a namespace, a command,
+	// an action — among the rows used recently (see recentKey); "" for one
+	// never remembered. recent is how recently it was used: 1 for the most
+	// recent, 0 for one not used lately (see rankItems). The picker sets it.
+	key     string
 	recent  int
 	payload any
 }
@@ -178,6 +182,9 @@ type picker struct {
 	// matches and recomputed on every keystroke, so they track the typed text. It
 	// backs the /use-namespace picker's "create <query>" row.
 	extra func(query string) []pickerItem
+	// recent is the keys of the rows used lately, most recent first, which
+	// lead every list (see pickerItem.key).
+	recent []string
 }
 
 func newPicker() picker {
@@ -203,7 +210,7 @@ func newPicker() picker {
 // setItems replaces the full item set, clears the query and drops any extra-row
 // hook from a previous menu.
 func (p *picker) setItems(items []pickerItem) {
-	p.all = items
+	p.all = p.withRecency(items)
 	p.extra = nil
 	p.input.SetValue("")
 	p.refilter()
@@ -213,12 +220,23 @@ func (p *picker) setItems(items []pickerItem) {
 // query typed so far and, as far as it still exists, the cursor's row.
 func (p *picker) refresh(items []pickerItem) {
 	cur := p.list.Index()
-	p.all = items
+	p.all = p.withRecency(items)
 	p.refilter()
 
 	if n := len(p.list.Items()); n > 0 {
 		p.list.Select(min(cur, n-1))
 	}
+}
+
+// withRecency is items with how recently each was used set.
+func (p *picker) withRecency(items []pickerItem) []pickerItem {
+	for i := range items {
+		if items[i].key != "" {
+			items[i].recent = slices.Index(p.recent, items[i].key) + 1
+		}
+	}
+
+	return items
 }
 
 // setExtra installs a hook that contributes query-dependent rows after the

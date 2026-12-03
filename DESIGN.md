@@ -61,7 +61,7 @@ directory per session:
 ~/.tm/server.lock                          # held by the running server
 ~/.tm/server.log                           # the server's own diagnostics
 ~/.tm/last-namespace                       # the namespace tm opens in, the one last switched to
-~/.tm/recent                               # the sessions and commands the menu used last, newest first
+~/.tm/recent                               # the menu rows used last, newest first
 ~/.tm/namespaces/<namespace_id>/meta.json  # the namespace's name
 ~/.tm/sessions/<session_id>/meta.json      # name, namespace id, shell, cwd, pids
 ~/.tm/sessions/<session_id>/std.log        # the session's history: every line that scrolled off its screen
@@ -111,12 +111,15 @@ what the system has:
 - `tm` run inside a session opens its menu inline there, framed in that session. While it runs,
   `Ctrl-\` is its: the key goes to the innermost tm, so it closes that menu rather than opening the
   outer one.
-- What you used last comes first, as in VS Code's command palette: the sessions you attached most
-  recently lead the sessions, so the menu opens on the last one and Enter goes back to it, and the
-  commands you picked from the list most recently lead the commands. Typing keeps a recent one
-  first when it matches from the start of a word (`s` lifts a recent `/share-namespace`, `h` does
-  not); the rest follow by how well they match. A command's shortcut doesn't count as a use, nor
-  does leaving with `/exit` or `/detach-session`.
+- In every list, what you used last comes first, as in VS Code's quick picks: a session you
+  attached or picked, a namespace you switched to or picked, a command or an action you picked from
+  its list. The main menu keeps its sessions above its commands, so it opens on the session you
+  used last and Enter goes back to it; Ctrl-G opens on the namespace you were in before. Typing
+  keeps a recent row first when it matches from the start of a word (`s` lifts a recent
+  `/share-namespace`, `h` does not); the rest follow by how well they match. A command's shortcut
+  doesn't count as a use. Rows an Enter out of habit would regret are never remembered, so they
+  never come first: `/exit`, `/detach-session`, `/stop-server`, rotating or no longer sharing an
+  address, and uninstalling the service.
 - Leaving tm prints how many sessions it left running, e.g. `[tm exited, 2 sessions still running]`.
 - Every change a command makes is noted above the menu — `[tm renamed session <old> → <new>]`,
   `[tm killed session <name>]`, … — the same way tm notes attaching, switching and detaching, so

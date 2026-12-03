@@ -265,10 +265,8 @@ type Model struct {
 	// saveNS remembers the namespace the user switches to, so the next tm opens
 	// in it (see WithSaveNamespace); nil remembers nothing.
 	saveNS func(ns string)
-	// recent is what the main menu's rows were last used for — session ids and
-	// command names — most recent first, and useRecent remembers a new use (see
-	// WithRecent); nil remembers nothing.
-	recent    []string
+	// useRecent remembers that a row was used (see WithRecent); nil remembers
+	// nothing. The picker holds what was used, most recent first.
 	useRecent func(key string)
 	// nsList is every namespace, and nsNames maps each one's id to the label it
 	// is shown with (see client.DisplayNames). Both are refreshed whenever the
@@ -585,7 +583,7 @@ func (m *Model) menuItems() []pickerItem {
 
 		item := pickerItem{
 			label: m.sessionLabel(s, names), text: names[s.ID], desc: m.sessionDir(s), payload: menuPayload{sess: s},
-			recent: m.recency(s.ID),
+			key: sessionKey(s.ID),
 		}
 		if s.Incompatible {
 			item.hint = incompatibleHint
@@ -609,7 +607,7 @@ func (m *Model) menuItems() []pickerItem {
 			desc:       c.brief,
 			brief:      true,
 			labelWidth: paletteWidth(),
-			recent:     m.recency(c.label),
+			key:        commandKey(c),
 			payload:    menuPayload{isCmd: true, cmdID: c.id},
 		}
 		// /exit's keys, top level only (esc resumes the session when the menu is
@@ -770,6 +768,7 @@ func (m *Model) showSessions(p pickPurpose) bool {
 			label:   m.sessionLabel(s, names),
 			text:    names[s.ID],
 			desc:    m.sessionDir(s),
+			key:     sessionKey(s.ID),
 			payload: sessPayload{ns: s.Namespace, id: s.ID, name: s.Name, label: names[s.ID]},
 		}
 		if s.ID == m.curSessionID {
@@ -796,7 +795,7 @@ func (m *Model) showNamespaces(p pickPurpose) {
 	var items []pickerItem
 	if p == pickUseNamespace {
 		items = append(items, pickerItem{
-			label: "* (all sessions)", text: "* all sessions",
+			label: "* (all sessions)", text: "* all sessions", key: nsKey(proto.AllNamespaces),
 			payload: nsPayload{id: proto.AllNamespaces, label: proto.AllNamespaces},
 		})
 	}
@@ -810,7 +809,7 @@ func (m *Model) showNamespaces(p pickPurpose) {
 		}
 
 		label := m.nsLabel(n.ID)
-		item := pickerItem{label: label, payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n)}
+		item := pickerItem{label: label, key: nsKey(n.ID), payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n)}
 
 		if n.ID == m.ns {
 			item.hint = strings.TrimPrefix(item.hint+", "+currentHint, ", ")
@@ -971,7 +970,7 @@ func (m Model) attach(ns, id string) (Model, tea.Cmd) {
 		action = ActionSwitch
 	}
 
-	m.use(id)
+	m.use(sessionKey(id))
 
 	m.result = Result{Action: action, NS: ns, ID: id}
 	m.quit = true
@@ -1029,41 +1028,6 @@ func (m Model) WithNamespace(ns string) Model {
 	return m
 }
 
-// WithRecent gives the menu what its rows were last used for, most recent
-// first (see rankItems), and what remembers a new use: a session attached, a
-// command picked from the list.
-func (m Model) WithRecent(list []string, use func(key string)) Model {
-	m.recent, m.useRecent = list, use
-	m.showMenu() // rebuild the list in that order
-
-	return m
-}
-
-// recency is how recently the row for key — a session's id or a command's
-// name — was used: 1 for the most recent, 0 for one not used lately.
-func (m *Model) recency(key string) int {
-	return slices.Index(m.recent, key) + 1
-}
-
-// usePicked notes a command picked from the main menu's list as used, as VS
-// Code does — not one run by its shortcut. Leaving doesn't count: the next menu
-// would open on /exit or /detach-session. A session counts once attached (see
-// attach).
-func (m *Model) usePicked(label string, p menuPayload) {
-	if p.isCmd && p.cmdID != cmdExit && p.cmdID != cmdDetachSession {
-		m.use(label)
-	}
-}
-
-// use notes that the row for key was used now.
-func (m *Model) use(key string) {
-	m.recent = append([]string{key}, slices.DeleteFunc(slices.Clone(m.recent), func(k string) bool { return k == key })...)
-
-	if m.useRecent != nil {
-		m.useRecent(key)
-	}
-}
-
 // WithSaveNamespace gives the menu what remembers the namespace the user
 // switches to — by picking or creating one, connecting to one, or dropping the
 // one the menu is in — so the next tm opens in it.
@@ -1082,6 +1046,7 @@ func (m Model) Namespace() string { return m.ns }
 // remembers it for the next tm.
 func (m *Model) useNamespace(ns string) {
 	m.ns = ns
+	m.use(nsKey(ns))
 
 	if m.saveNS != nil {
 		m.saveNS(ns)
@@ -1172,14 +1137,14 @@ func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
+	m.use(it.key)
+
 	// Each picker holds one payload type, set right where its items are built,
 	// so these assertions hold by construction; the ok-checks just keep the
 	// dispatch total.
 	switch m.pickFor {
 	case pickMenu:
 		if p, ok := it.payload.(menuPayload); ok {
-			m.usePicked(it.label, p)
-
 			return m.selectMenu(p)
 		}
 	case pickRenameSession, pickKillSession, pickClearHistory, pickHistory:

@@ -97,7 +97,7 @@ func TestModelListsRecentFirst(t *testing.T) {
 		g.E(st.SaveSession(store.Session{ID: id, Name: id, Namespace: nsDefault}))
 	}
 
-	m := New(newAPI(st)).WithRecent([]string{"c", cmdStatusLabel, "b"}, nil)
+	m := New(newAPI(st)).WithRecent([]string{sessionKey("c"), "command:" + cmdStatusLabel, sessionKey("b")}, nil)
 
 	got := rows(m)
 	g.Eq(got[:4], []string{"c", "b", "a", cmdStatusLabel})
@@ -123,7 +123,7 @@ func TestModelRemembersUses(t *testing.T) {
 	m = typeStr(m, "rename-s")
 	m = send(m, keyEnterMsg)
 
-	g.Eq(used, []string{cmdRenameLabel})
+	g.Eq(used, []string{"command:" + cmdRenameLabel})
 
 	// Back on the main menu, /rename-session now leads the commands.
 	m = send(m, tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -132,8 +132,80 @@ func TestModelRemembersUses(t *testing.T) {
 	// Ctrl-T opens /new-session without counting it; the session it makes
 	// counts once attached.
 	send(send(m, ctrlKey('t')), keyEnterMsg)
-	g.Eq(used, []string{cmdRenameLabel, "id"})
+	g.Eq(used, []string{"command:" + cmdRenameLabel, sessionKey("id")})
 
 	send(typeStr(New(newAPI(st)).WithRecent(nil, use), "/exit"), keyEnterMsg)
-	g.Eq(used, []string{cmdRenameLabel, "id"})
+	g.Eq(used, []string{"command:" + cmdRenameLabel, sessionKey("id")})
+}
+
+// The menus a command opens order their rows the same way: the session
+// choosers by the sessions used last, the namespace picker by the namespaces
+// switched to last — and switching to one counts as using it.
+func TestSubMenusListRecentFirst(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	seedNamespace(g, st, nsWork)
+
+	for _, id := range []string{"a", "b"} {
+		g.E(st.SaveSession(store.Session{ID: id, Name: id, Namespace: nsDefault}))
+	}
+
+	var used []string
+
+	m := New(newAPI(st)).WithRecent([]string{sessionKey("b"), nsKey(nsWork)}, func(k string) { used = append(used, k) })
+
+	m.showSessions(pickRenameSession)
+	g.Eq(rows(m), []string{"b", "a"})
+
+	m.showNamespaces(pickUseNamespace)
+	g.Eq(rows(m)[0], nsWork)
+
+	// Picking the default namespace switches to it, and it leads next time.
+	m = typeStr(m, nsDefault)
+	m = send(m, keyEnterMsg)
+
+	g.Eq(used, []string{nsKey(nsDefault)})
+
+	m.showNamespaces(pickUseNamespace)
+	g.Eq(rows(m)[:2], []string{nsDefault, nsWork})
+}
+
+// The rows an Enter out of habit would regret are never remembered, so they
+// never come first: leaving, stopping the server, rotating or no longer sharing
+// a namespace's address, uninstalling the service.
+func TestRegrettableRowsNotRemembered(t *testing.T) {
+	g := got.T(t)
+
+	for _, c := range palette {
+		switch c.id {
+		case cmdExit, cmdDetachSession, cmdStopServer:
+			g.Eq(commandKey(c), "")
+		default:
+			g.Has(commandKey(c), c.label)
+		}
+	}
+
+	keys := func(m Model) map[string]string {
+		out := map[string]string{}
+		for _, it := range m.pick.all {
+			out[it.label] = it.key
+		}
+
+		return out
+	}
+
+	st := newStore(g, t)
+	g.E(st.SaveNamespace(store.Namespace{ID: nsDefault, Name: nsDefault, Default: true, Shared: true}))
+
+	m := New(newAPI(st))
+	m.showShare()
+	g.Eq(keys(m), map[string]string{
+		"show the address of " + nsDefault: "share:show",
+		"rotate the address":               "",
+		"stop sharing " + nsDefault:        "",
+	})
+
+	m = m.WithService(&fakeService{})
+	m.showService()
+	g.Eq(keys(m), map[string]string{"status": "service:status", "install": "service:install", "uninstall": ""})
 }

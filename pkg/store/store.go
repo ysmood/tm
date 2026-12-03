@@ -449,17 +449,16 @@ func (s *Store) SaveLastNamespace(ns string) error {
 // maxRecent is how many uses Recent remembers.
 const maxRecent = 50
 
-// Recent is what the menu's rows were last used for, most recent first: the
-// ids of the sessions attached and the names of the commands run (see
-// UseRecent). Its sessions may have ended since.
+// Recent is the keys of the menu rows used last, most recent first (see
+// UseRecent). What a key names — a session, a namespace — may be gone since.
 func (s *Store) Recent() []string {
 	data, _ := os.ReadFile(s.paths.RecentFile())
 
 	return strings.Fields(string(data))
 }
 
-// UseRecent puts key — a session's id or a command's name — first in Recent,
-// keeping the newest maxRecent.
+// UseRecent puts key, which has no spaces, first in Recent, keeping the newest
+// maxRecent.
 func (s *Store) UseRecent(key string) error {
 	list := slices.DeleteFunc(s.Recent(), func(k string) bool { return k == key })
 	list = append([]string{key}, list...)

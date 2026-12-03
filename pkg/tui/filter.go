@@ -17,12 +17,12 @@ import (
 // starts a word, and both "/" and "-" count as word boundaries to it, so each
 // word of a command is easy to reach: "h" finds /help ahead of /clear-history.
 //
-// Recently used items go first, as in VS Code's command palette, sessions before
-// commands and each most recent first (see pickerItem.recent). With no query
-// that is within each group, so the sessions stay on top; with one, only those
-// it matches from the start of a word go first — a fuzzy match can pick its
-// letters from anywhere, and "h" should still find /help ahead of a recently
-// used /share-namespace.
+// In every list, recently used items go first, as in VS Code's quick picks,
+// most recent first (see pickerItem.recent) — and in the main menu, sessions
+// before commands. With no query that is within each group, so the sessions
+// stay on top; with one, only those it matches from the start of a word go
+// first — a fuzzy match can pick its letters from anywhere, and "h" should
+// still find /help ahead of a recently used /share-namespace.
 func rankItems(items []pickerItem, query string) []int {
 	if query == "" {
 		idx := make([]int, len(items))
@@ -30,8 +30,8 @@ func rankItems(items []pickerItem, query string) []int {
 			idx[i] = i
 		}
 
-		// The main menu, the one list with recent items, lists its sessions
-		// before its commands: sorting by group keeps them so.
+		// The main menu, the one list with commands, lists its sessions before
+		// them: sorting by group keeps them so.
 		slices.SortStableFunc(idx, func(a, b int) int {
 			return cmp.Or(byGroup(items[a], items[b]), byRecent(items[a], items[b]))
 		})
