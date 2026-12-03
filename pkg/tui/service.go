@@ -87,8 +87,10 @@ func (m *Model) showService() {
 	}
 
 	for i := range items {
-		items[i].brief, items[i].labelWidth = true, len("uninstall")
+		items[i].brief = true
 	}
+
+	alignDescs(items)
 
 	m.mode = modePick
 	m.pickFor = pickService

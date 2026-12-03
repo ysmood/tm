@@ -592,6 +592,8 @@ func (m *Model) menuItems() []pickerItem {
 		items = append(items, item)
 	}
 
+	alignDescs(items)
+
 	for _, c := range palette {
 		// /detach-session only makes sense from within a session: at the top level
 		// there is nothing to detach from, so the row is dropped and its Ctrl-\ key
@@ -783,6 +785,8 @@ func (m *Model) showSessions(p pickPurpose) bool {
 
 		items = append(items, item)
 	}
+
+	alignDescs(items)
 
 	m.mode = modePick
 	m.pickFor = p

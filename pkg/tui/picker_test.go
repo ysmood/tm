@@ -77,8 +77,9 @@ func TestPickerEmacsNavKeys(t *testing.T) {
 
 // Session rows show the session's directory after its name, the home directory
 // abbreviated to "~" — whether it comes as the home path or, as a shell's live
-// directory does, with the home's symlinks resolved. A path too long for the row
-// is cut from the left, keeping its most specific end.
+// directory does, with the home's symlinks resolved — the directories lined up
+// in a column whatever the name's length. A path too long for the row is cut
+// from the left, keeping its most specific end.
 func TestPickerSessionDir(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
@@ -98,15 +99,32 @@ func TestPickerSessionDir(t *testing.T) {
 		return strings.TrimRight(ansi.Strip(rowOf(g, m.View().Content, name)), " │")
 	}
 
+	// The column starts two cells past the longest name, "webserver".
+	at := func(r, s string) int {
+		before, _, _ := strings.Cut(r, s)
+
+		return ansi.StringWidth(before)
+	}
+	col := func(m Model, name, dir string) {
+		g.Helper()
+
+		r := row(m, name)
+		g.Has(r, name+strings.Repeat(" ", len(sessWeb)-len(name)+2)+dir)
+		g.Eq(at(r, dir), at(row(m, sessWeb), "~/repos/web"))
+	}
+
 	v := send(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	g.Has(row(v, sessWeb), sessWeb+"  ~/repos/web")
-	g.Has(row(v, sessAPI), sessAPI+"  /srv/api")
-	g.Has(row(v, "root"), "root  ~")
-	g.Has(row(v, "linked"), "linked  ~/notes")
+	col(v, sessWeb, "~/repos/web")
+	col(v, sessAPI, "/srv/api")
+	col(v, "root", "~")
+	col(v, "linked", "~/notes")
+
+	// The cursor's row keeps the column.
+	col(send(v, tea.KeyPressMsg{Code: tea.KeyDown}), "linked", "~/notes")
 
 	// The session choosers show it too.
 	k := send(typeStr(v, "kill"), keyEnterMsg)
-	g.Has(row(k, sessWeb), sessWeb+"  ~/repos/web")
+	col(k, sessAPI, "/srv/api")
 
 	// Narrow: the path is cut from the left to the room the row has left.
 	n := send(m, tea.WindowSizeMsg{Width: minBoxWidth, Height: 24})

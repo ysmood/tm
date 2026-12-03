@@ -54,6 +54,19 @@ func (it pickerItem) matchText() string {
 	return it.label
 }
 
+// alignDescs pads every label of items to the widest of them, so their descs
+// line up in one column (see pickerItem.labelWidth).
+func alignDescs(items []pickerItem) {
+	w := 0
+	for _, it := range items {
+		w = max(w, lipgloss.Width(it.label))
+	}
+
+	for i := range items {
+		items[i].labelWidth = w
+	}
+}
+
 // listAdapter adapts pickerItem to bubbles' list.Item. FilterValue is only here
 // to satisfy the interface; the picker filters itself (see refilter) instead of
 // using the list's built-in filtering.
