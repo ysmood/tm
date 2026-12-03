@@ -658,7 +658,8 @@ func currentSession(api client.API) menuState {
 func showMenu(api client.API, status, ns string, cur menuState) (tui.Model, error) {
 	_, _ = api.Reap()
 
-	m := tui.New(api).WithOrigin(origin()).WithUpgrader(newUpgrader()).WithSaveNamespace(saveNamespace)
+	m := tui.New(api).WithOrigin(origin()).WithUpgrader(newUpgrader()).WithSaveNamespace(saveNamespace).
+		WithRecent(recentUses(), useRecent)
 	if svc, err := newService(); err == nil {
 		m = m.WithService(svc)
 	}
@@ -722,6 +723,25 @@ func lastNamespace() string {
 func saveNamespace(ns string) {
 	if p, err := config.New(); err == nil {
 		_ = store.New(p).SaveLastNamespace(ns)
+	}
+}
+
+// recentUses is what the menu's rows were last used for, most recent first
+// (see store.Store.Recent).
+func recentUses() []string {
+	p, err := config.New()
+	if err != nil {
+		return nil
+	}
+
+	return store.New(p).Recent()
+}
+
+// useRecent remembers that the menu's row for key was used now, so the next
+// menu lists it first. Best effort: failing, the order is just older.
+func useRecent(key string) {
+	if p, err := config.New(); err == nil {
+		_ = store.New(p).UseRecent(key)
 	}
 }
 

@@ -446,6 +446,28 @@ func (s *Store) SaveLastNamespace(ns string) error {
 	return atomicWrite(s.paths.LastNamespaceFile(), []byte(ns))
 }
 
+// maxRecent is how many uses Recent remembers.
+const maxRecent = 50
+
+// Recent is what the menu's rows were last used for, most recent first: the
+// ids of the sessions attached and the names of the commands run (see
+// UseRecent). Its sessions may have ended since.
+func (s *Store) Recent() []string {
+	data, _ := os.ReadFile(s.paths.RecentFile())
+
+	return strings.Fields(string(data))
+}
+
+// UseRecent puts key — a session's id or a command's name — first in Recent,
+// keeping the newest maxRecent.
+func (s *Store) UseRecent(key string) error {
+	list := slices.DeleteFunc(s.Recent(), func(k string) bool { return k == key })
+	list = append([]string{key}, list...)
+	list = list[:min(len(list), maxRecent)]
+
+	return atomicWrite(s.paths.RecentFile(), []byte(strings.Join(list, "\n")+"\n"))
+}
+
 // LastCwd is the working directory of the most recently created session in
 // namespace ns, or "" when it has none.
 func (s *Store) LastCwd(ns string) string {

@@ -35,7 +35,10 @@ type pickerItem struct {
 	// hintFn, when set, recomputes hint from the current filter query on every
 	// refilter, so a row's shortcut hint can react to what is typed (see the
 	// /exit row in menuItems).
-	hintFn  func(query string) string
+	hintFn func(query string) string
+	// recent is how recently the item was used: 1 for the most recent, 0 for
+	// one not used lately (see rankItems).
+	recent  int
 	payload any
 }
 

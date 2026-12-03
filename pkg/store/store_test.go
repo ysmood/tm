@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -309,6 +310,27 @@ func TestLastNamespace(t *testing.T) {
 
 	g.E(st.SaveLastNamespace(store.AllNamespaces))
 	g.Eq(st.LastNamespace(), store.AllNamespaces)
+}
+
+// Each use moves its key to the front, once, and only the newest 50 are kept.
+func TestRecent(t *testing.T) {
+	g, st := setup(t)
+
+	g.Len(st.Recent(), 0)
+
+	g.E(st.UseRecent("a"))
+	g.E(st.UseRecent("/status"))
+	g.E(st.UseRecent("a"))
+	g.Eq(st.Recent(), []string{"a", "/status"})
+
+	for i := range 60 {
+		g.E(st.UseRecent(strconv.Itoa(i)))
+	}
+
+	list := st.Recent()
+	g.Len(list, 50)
+	g.Eq(list[0], "59")
+	g.Eq(list[49], "10")
 }
 
 func TestPrune(t *testing.T) {

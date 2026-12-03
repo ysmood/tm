@@ -265,6 +265,11 @@ type Model struct {
 	// saveNS remembers the namespace the user switches to, so the next tm opens
 	// in it (see WithSaveNamespace); nil remembers nothing.
 	saveNS func(ns string)
+	// recent is what the main menu's rows were last used for — session ids and
+	// command names — most recent first, and useRecent remembers a new use (see
+	// WithRecent); nil remembers nothing.
+	recent    []string
+	useRecent func(key string)
 	// nsList is every namespace, and nsNames maps each one's id to the label it
 	// is shown with (see client.DisplayNames). Both are refreshed whenever the
 	// lists are rebuilt.
@@ -562,8 +567,9 @@ func (m Model) onEvent(ev eventMsg) (tea.Model, tea.Cmd) {
 
 // menuItems builds the main menu: the sessions in the active namespace first
 // (attaching is the common action, so they sit at the top and the cursor starts
-// on one), followed by the fixed commands. Ranking is independent of this order,
-// so fuzzy-typing a command's letters still surfaces it (see rankItems). The session
+// on one), followed by the fixed commands, each group led by what was used
+// most recently (see rankItems). Ranking is independent of this order,
+// so fuzzy-typing a command's letters still surfaces it. The session
 // this tm is running inside is left out — you are already attached to it, so
 // re-selecting it would do nothing useful.
 func (m *Model) menuItems() []pickerItem {
@@ -579,6 +585,7 @@ func (m *Model) menuItems() []pickerItem {
 
 		item := pickerItem{
 			label: m.sessionLabel(s, names), text: names[s.ID], desc: m.sessionDir(s), payload: menuPayload{sess: s},
+			recent: m.recency(s.ID),
 		}
 		if s.Incompatible {
 			item.hint = incompatibleHint
@@ -602,6 +609,7 @@ func (m *Model) menuItems() []pickerItem {
 			desc:       c.brief,
 			brief:      true,
 			labelWidth: paletteWidth(),
+			recent:     m.recency(c.label),
 			payload:    menuPayload{isCmd: true, cmdID: c.id},
 		}
 		// /exit's keys, top level only (esc resumes the session when the menu is
@@ -963,6 +971,8 @@ func (m Model) attach(ns, id string) (Model, tea.Cmd) {
 		action = ActionSwitch
 	}
 
+	m.use(id)
+
 	m.result = Result{Action: action, NS: ns, ID: id}
 	m.quit = true
 
@@ -1017,6 +1027,41 @@ func (m Model) WithNamespace(ns string) Model {
 	m.showMenu() // rebuild the list so it shows ns's sessions
 
 	return m
+}
+
+// WithRecent gives the menu what its rows were last used for, most recent
+// first (see rankItems), and what remembers a new use: a session attached, a
+// command picked from the list.
+func (m Model) WithRecent(list []string, use func(key string)) Model {
+	m.recent, m.useRecent = list, use
+	m.showMenu() // rebuild the list in that order
+
+	return m
+}
+
+// recency is how recently the row for key — a session's id or a command's
+// name — was used: 1 for the most recent, 0 for one not used lately.
+func (m *Model) recency(key string) int {
+	return slices.Index(m.recent, key) + 1
+}
+
+// usePicked notes a command picked from the main menu's list as used, as VS
+// Code does — not one run by its shortcut. Leaving doesn't count: the next menu
+// would open on /exit or /detach-session. A session counts once attached (see
+// attach).
+func (m *Model) usePicked(label string, p menuPayload) {
+	if p.isCmd && p.cmdID != cmdExit && p.cmdID != cmdDetachSession {
+		m.use(label)
+	}
+}
+
+// use notes that the row for key was used now.
+func (m *Model) use(key string) {
+	m.recent = append([]string{key}, slices.DeleteFunc(slices.Clone(m.recent), func(k string) bool { return k == key })...)
+
+	if m.useRecent != nil {
+		m.useRecent(key)
+	}
 }
 
 // WithSaveNamespace gives the menu what remembers the namespace the user
@@ -1133,6 +1178,8 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 	switch m.pickFor {
 	case pickMenu:
 		if p, ok := it.payload.(menuPayload); ok {
+			m.usePicked(it.label, p)
+
 			return m.selectMenu(p)
 		}
 	case pickRenameSession, pickKillSession, pickClearHistory, pickHistory:

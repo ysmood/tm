@@ -72,6 +72,10 @@ func (p Paths) Namespaces() string { return filepath.Join(p.Home, "namespaces") 
 // (or "*"), so the next tm opens in it.
 func (p Paths) LastNamespaceFile() string { return filepath.Join(p.Home, "last-namespace") }
 
+// RecentFile lists what the menu's rows were last used for, most recent first
+// (see store.Store.Recent).
+func (p Paths) RecentFile() string { return filepath.Join(p.Home, "recent") }
+
 // NamespaceDir is a namespace's own directory, named by its id.
 func (p Paths) NamespaceDir(id string) string { return filepath.Join(p.Namespaces(), id) }
 

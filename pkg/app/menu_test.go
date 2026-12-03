@@ -149,6 +149,35 @@ func TestMenuFollowsChangesAfterSession(t *testing.T) {
 	tm.waitExit()
 }
 
+// The menu opens on the session used last — the next tm too — so Enter goes
+// back to it.
+func TestMenuOpensOnLastUsedSession(t *testing.T) {
+	e := setupTM(t)
+	e.spawn("aaa", "bbb")
+
+	tm := e.start()
+	tm.mustMenu(func(menu string) bool { return strings.Contains(menu, cursorGlyph+" aaa") }, "open on aaa")
+
+	tm.enter("bbb")
+	tm.run("IN-BBB")
+	tm.menu()
+	tm.detachToMenu()
+
+	tm.mustMenu(func(menu string) bool { return strings.Contains(menu, cursorGlyph+" bbb") }, "open on bbb")
+
+	tm.write(keyEsc)
+	tm.waitExit()
+
+	tm = e.start()
+	tm.mustMenu(func(menu string) bool { return strings.Contains(menu, cursorGlyph+" bbb") }, "open on bbb")
+
+	tm.write(keyEsc)
+	tm.waitExit()
+}
+
+// cursorGlyph marks the menu's highlighted row.
+const cursorGlyph = "●"
+
 // menuOn is the menu last drawn on screen v, from its header down: the menus
 // and notices above it may name sessions it no longer lists.
 func menuOn(v *vt) string {
