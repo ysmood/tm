@@ -3,6 +3,8 @@
 package app_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -122,4 +124,47 @@ func TestMenuDropsDeadSession(t *testing.T) {
 
 	tm.write(keyCtrlC)
 	tm.waitExit()
+}
+
+// A session's row shows where its shell is now, not where it started: where a cd
+// took it, and while a program runs in its foreground, where that program works.
+func TestSessionRowShowsLiveCwd(t *testing.T) {
+	e := setupTM(t)
+	e.spawn("live")
+
+	moved, job := e.tempDir("tmcd"), e.tempDir("tmjob")
+
+	tm := e.attachRelay("live")
+	tm.write("cd " + moved + keyEnter)
+	tm.run("moved") // the cd ran before this did
+
+	tm.menu()
+	mark := tm.detachToMenu()
+	tm.mustFrom(mark, filepath.Base(moved))
+
+	tm.enter("live")
+	tm.write("(cd " + job + " && exec sleep 60)" + keyEnter)
+
+	// Nothing on screen says the job is running; the server's listing does.
+	e.True(gone(func() bool {
+		s, err := e.client().Session(e.ns, "live")
+
+		return err == nil && filepath.Base(s.Cwd) == filepath.Base(job)
+	}))
+
+	tm.menu()
+	mark = tm.detachToMenu()
+	tm.mustFrom(mark, filepath.Base(job))
+
+	tm.write(keyCtrlC)
+	tm.waitExit()
+}
+
+// tempDir is a fresh directory, named from prefix, removed when the test ends.
+func (e *tmEnv) tempDir(prefix string) string {
+	dir, err := os.MkdirTemp("", prefix)
+	e.E(err)
+	e.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return dir
 }

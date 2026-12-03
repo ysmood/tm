@@ -15,6 +15,7 @@ import (
 
 	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/naming"
+	"github.com/ysmood/tm/pkg/proc"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
@@ -65,11 +66,41 @@ func (c *Core) Sessions(ns string) ([]proto.Session, error) {
 		return nil, err
 	}
 
-	return c.st.ListByNamespace(ns)
+	list, err := c.st.ListByNamespace(ns)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range list {
+		list[i] = withLiveCwd(list[i])
+	}
+
+	return list, nil
 }
 
 // Session looks one session up by id.
-func (c *Core) Session(_, id string) (proto.Session, error) { return c.st.GetSession(id) }
+func (c *Core) Session(_, id string) (proto.Session, error) {
+	s, err := c.st.GetSession(id)
+	if err != nil {
+		return s, err
+	}
+
+	return withLiveCwd(s), nil
+}
+
+// withLiveCwd is s with where its shell is working now in place of where it
+// started, so the lists show where each session is rather than where it once
+// was. Asked at listing time — a few syscalls a session — rather than tracked,
+// so it is never stale and costs nothing between listings. s keeps the start
+// directory when the live one can't be read: on Windows, or for a session whose
+// worker hasn't recorded its shell yet.
+func withLiveCwd(s proto.Session) proto.Session {
+	if dir := proc.ForegroundCwd(s.ShellPID); dir != "" {
+		s.Cwd = dir
+	}
+
+	return s
+}
 
 // ProposeName suggests a unique default name for a new session in ns, from the
 // directory it starts in (see naming.Generate).

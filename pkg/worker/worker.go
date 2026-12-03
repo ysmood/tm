@@ -164,6 +164,9 @@ func holdLock(p config.Paths, id string) (*os.File, error) {
 	return lk, err
 }
 
+// ShellPID is the process id of the session's shell.
+func (w *Worker) ShellPID() int { return w.pty.PID() }
+
 // Wait blocks until the shell exits and cleanup has run.
 func (w *Worker) Wait() error {
 	<-w.done

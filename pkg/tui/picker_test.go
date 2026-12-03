@@ -75,19 +75,23 @@ func TestPickerEmacsNavKeys(t *testing.T) {
 	g.Eq(m.pick.list.Index(), 0)
 }
 
-// Session rows show the directory the session started in after its name, the
-// home directory abbreviated to "~". A path too long for the row is cut from the
-// left, keeping its most specific end.
+// Session rows show the session's directory after its name, the home directory
+// abbreviated to "~" — whether it comes as the home path or, as a shell's live
+// directory does, with the home's symlinks resolved. A path too long for the row
+// is cut from the left, keeping its most specific end.
 func TestPickerSessionDir(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
 
-	for name, cwd := range map[string]string{sessWeb: "/home/u/repos/web", sessAPI: "/srv/api", "root": "/home/u"} {
+	dirs := map[string]string{
+		sessWeb: "/home/u/repos/web", sessAPI: "/srv/api", "root": "/home/u", "linked": "/data/u/notes",
+	}
+	for name, cwd := range dirs {
 		g.E(st.SaveSession(store.Session{ID: name, Name: name, Namespace: nsDefault, Cwd: cwd}))
 	}
 
 	m := New(newAPI(st))
-	m.home = "/home/u"
+	m.home, m.realHome = "/home/u", "/data/u"
 	m.showMenu()
 
 	row := func(m Model, name string) string {
@@ -98,6 +102,7 @@ func TestPickerSessionDir(t *testing.T) {
 	g.Has(row(v, sessWeb), sessWeb+"  ~/repos/web")
 	g.Has(row(v, sessAPI), sessAPI+"  /srv/api")
 	g.Has(row(v, "root"), "root  ~")
+	g.Has(row(v, "linked"), "linked  ~/notes")
 
 	// The session choosers show it too.
 	k := send(typeStr(v, "kill"), keyEnterMsg)

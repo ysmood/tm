@@ -302,7 +302,9 @@ type Model struct {
 
 	// home is the user's home directory, shown as "~" at the head of the session
 	// directories in the lists (see sessionDir); "" when it cannot be found.
-	home string
+	// realHome is the same directory with any symlinks resolved, the form a
+	// session's live directory comes in; "" when it is home itself.
+	home, realHome string
 
 	// width is the terminal width, used to size the bordered boxes and the picker
 	// content inside them (see setWidth, box).
@@ -368,7 +370,7 @@ func New(api client.API) Model {
 	}
 
 	m.ns = m.defaultNamespace()
-	m.home, _ = os.UserHomeDir()
+	m.home, m.realHome = homeDirs()
 	m.setWidth(80) // a sane default until the first WindowSizeMsg
 	m.showMenu()
 
@@ -658,19 +660,38 @@ func (m *Model) nsLabel(id string) string {
 	return id
 }
 
-// sessionDir is the directory a session's row shows after its name: where the
-// session was started, with the home directory abbreviated to "~".
+// homeDirs is the user's home directory and, when resolving its symlinks gives
+// another path, that path (see Model.realHome).
+func homeDirs() (home, realHome string) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", ""
+	}
+
+	realHome, err = filepath.EvalSymlinks(home)
+	if err != nil || realHome == home {
+		return home, ""
+	}
+
+	return home, realHome
+}
+
+// sessionDir is the directory a session's row shows after its name: where its
+// shell is working now (see proto.Session.Cwd), with the home directory
+// abbreviated to "~".
 func (m *Model) sessionDir(s proto.Session) string {
-	if m.home == "" {
-		return s.Cwd
-	}
+	for _, home := range []string{m.home, m.realHome} {
+		if home == "" {
+			continue
+		}
 
-	if s.Cwd == m.home {
-		return "~"
-	}
+		if s.Cwd == home {
+			return "~"
+		}
 
-	if rest, ok := strings.CutPrefix(s.Cwd, m.home+string(filepath.Separator)); ok {
-		return filepath.Join("~", rest)
+		if rest, ok := strings.CutPrefix(s.Cwd, home+string(filepath.Separator)); ok {
+			return filepath.Join("~", rest)
+		}
 	}
 
 	return s.Cwd

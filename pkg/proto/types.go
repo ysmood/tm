@@ -12,9 +12,15 @@ type Session struct {
 	Name string `json:"name"`
 	// Namespace is the id (a UUID) of the namespace the session belongs to, not
 	// its name, so renaming a namespace touches no session.
-	Namespace string    `json:"namespace"`
-	PID       int       `json:"pid"`
-	Shell     string    `json:"shell"`
+	Namespace string `json:"namespace"`
+	PID       int    `json:"pid"`
+	// ShellPID is the session's shell process, a child of the worker (PID); 0
+	// until the worker records it.
+	ShellPID int    `json:"shellPid,omitempty"`
+	Shell    string `json:"shell"`
+	// Cwd is where the session's shell started, as stored. A server's session
+	// listings replace it with where the shell — or the program it runs in the
+	// foreground — is working now, when that can be read (see proc.ForegroundCwd).
 	Cwd       string    `json:"cwd"`
 	CreatedAt time.Time `json:"createdAt"`
 	// Incompatible marks a session whose worker speaks another worker protocol:

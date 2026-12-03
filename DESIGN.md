@@ -62,7 +62,7 @@ directory per session:
 ~/.tm/server.log                           # the server's own diagnostics
 ~/.tm/last-namespace                       # the namespace tm opens in, the one last switched to
 ~/.tm/namespaces/<namespace_id>/meta.json  # the namespace's name
-~/.tm/sessions/<session_id>/meta.json      # name, namespace id, shell, cwd, pid
+~/.tm/sessions/<session_id>/meta.json      # name, namespace id, shell, cwd, pids
 ~/.tm/sessions/<session_id>/std.log        # the session's history: every line that scrolled off its screen
 ~/.tm/sessions/<session_id>/worker.log     # the session's background process's own diagnostics
 ~/.tm/sessions/<session_id>/worker.lock    # locked while the background process runs
@@ -124,6 +124,9 @@ what the system has:
 - A new session gets a generated name based on the working directory, the git repo, or the current
   time, which you can edit before entering it. Renaming only changes the label, the session keeps
   running.
+- A session's row in the menu shows where it is working now, as tmux's pane path does: the
+  directory of the program in its foreground (the shell at its prompt), read from the OS each time
+  the list is drawn. Where that can't be read (Windows), it shows where the session started.
 - Renaming refuses a name another session of the namespace holds. Should two still share one — a
   name typed for a new session, or the sessions a dropped namespace moved in — each is shown with
   the start of its id, e.g. `api (3f2a)`, in the menu, `/status` and the notices; typing that picks

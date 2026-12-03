@@ -226,7 +226,7 @@ func restartServer(p config.Paths) error {
 const maxRestartDelay = 2 * time.Second
 
 // RunWorker is the entrypoint for the hidden `tm __worker --id=<id>` subcommand.
-// It opens the session, starts serving, records its PID, signals readiness, and
+// It opens the session, starts serving, records its PIDs, signals readiness, and
 // blocks until the shell exits. Should its server die, it starts a new one.
 func RunWorker(id string) error {
 	st, err := store.Open()
@@ -255,6 +255,7 @@ func RunWorker(id string) error {
 	}
 
 	sess.PID = os.Getpid()
+	sess.ShellPID = w.ShellPID()
 
 	_ = st.SaveSession(sess)
 
