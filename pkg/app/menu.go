@@ -361,12 +361,25 @@ func noteMenuExit(api client.API, curName string, toMenu bool) {
 	_, _ = os.Stdout.Write(attach.ExitedNotice(liveSessions(api)))
 }
 
-// liveSessions counts the sessions still running, across every local namespace:
-// what is left running in the background once tm leaves.
-func liveSessions(api client.API) int {
-	sessions, _ := api.Sessions(proto.AllNamespaces)
+// liveSessions counts the sessions still running once tm leaves: this
+// machine's, namespace by namespace, and those of the connected namespaces of
+// other machines, as the server last heard. Not through "*", which would bring
+// up every remote namespace to list it.
+func liveSessions(api client.API) (local, remote int) {
+	list, _ := api.Namespaces()
 
-	return len(sessions)
+	for _, ns := range list {
+		if ns.IsRemote() {
+			remote += ns.Sessions
+
+			continue
+		}
+
+		sessions, _ := api.Sessions(ns.ID)
+		local += len(sessions)
+	}
+
+	return local, remote
 }
 
 // killCurrentSession ends the session the menu was framed inside and returns

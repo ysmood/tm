@@ -493,6 +493,37 @@ func (s *Server) dropRemoteSession(r *remote, id string) {
 	s.broadcast(proto.Event{Kind: proto.EventSessions, NS: r.id})
 }
 
+// remoteSessions is the sessions of every connected remote namespace, for the
+// "*" view. It brings up those that aren't connected: their sessions join the
+// view as each connects, which an event says. One that is offline adds none.
+func (s *Server) remoteSessions() []proto.Session {
+	list, err := s.core.st.ListNamespaces()
+	if err != nil {
+		return nil
+	}
+
+	var out []proto.Session
+
+	for _, ns := range list {
+		if !ns.IsRemote() {
+			continue
+		}
+
+		r := s.remote(ns.ID)
+		if r == nil {
+			continue
+		}
+
+		r.mu.Lock()
+		if r.state == "" {
+			out = append(out, r.sessions...)
+		}
+		r.mu.Unlock()
+	}
+
+	return out
+}
+
 // syncRemote records a remote namespace's name and host, as its server now
 // reports them — unless it was dropped meanwhile, which saving would undo.
 func (s *Server) syncRemote(r *remote, name, host string) {
@@ -562,6 +593,27 @@ func (s *Server) remoteState(id string) string {
 	defer r.mu.Unlock()
 
 	return r.state
+}
+
+// remoteCount is how many sessions remote namespace id has, when it is
+// connected; 0 when it isn't, which it is not brought up to tell.
+func (s *Server) remoteCount(id string) int {
+	s.mu.Lock()
+	r := s.remotes[id]
+	s.mu.Unlock()
+
+	if r == nil {
+		return 0
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.c == nil {
+		return 0
+	}
+
+	return len(r.sessions)
 }
 
 // timed runs a request forwarded to a remote namespace, giving up after

@@ -2,8 +2,9 @@ package proto
 
 import "time"
 
-// AllNamespaces is the virtual namespace id that matches every local session.
-// It is a view, not a namespace: it has no directory and no sessions of its own.
+// AllNamespaces is the virtual namespace id that matches every session: this
+// machine's, and those of the namespaces connected from other machines. It is a
+// view, not a namespace: it has no directory and no sessions of its own.
 const AllNamespaces = "*"
 
 // Session describes one shell session.
@@ -46,6 +47,10 @@ type Namespace struct {
 	// State is how a shared or remote namespace is doing right now, as the
 	// server reports it; empty when there is nothing to say. It is never stored.
 	State string `json:"state,omitempty"`
+	// Sessions is how many sessions a remote namespace has while connected,
+	// as the server last heard; 0 when it isn't — it isn't brought up to count
+	// them. It is never stored.
+	Sessions int `json:"sessions,omitempty"`
 }
 
 // Namespace states (see Namespace.State).

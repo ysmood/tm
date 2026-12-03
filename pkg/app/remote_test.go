@@ -123,6 +123,29 @@ func TestExitRemoteSession(t *testing.T) {
 	tm.waitExit()
 }
 
+// The "*" view lists the sessions of the namespaces connected from other
+// machines beside this machine's, marked ⇄, and attaches them like any other;
+// leaving tm counts the two apart.
+func TestAllSessionsViewShowsRemote(t *testing.T) {
+	_, b, addr := sharedPair(t)
+
+	_, err := b.client().Connect(addr)
+	b.E(err)
+
+	b.spawn("bbb")
+
+	tm := b.startInNS(proto.AllNamespaces)
+	tm.mustFromRemote(0, "bbb  (")
+	tm.mustFromRemote(0, "aaa  (⇄ ")
+
+	tm.enterRemote("aaa")
+	tm.mustBeIn("aaa")
+
+	tm.detach()
+	tm.waitExit()
+	tm.mustScreen("[tm exited, 1 local, 1 remote sessions still running]")
+}
+
 // When the sharing machine's server crashes, the namespace shows offline on the
 // other machine, and comes back once the server does — its worker restarts it
 // with the same address.

@@ -633,14 +633,20 @@ func (m *Model) menuItems() []pickerItem {
 
 // sessionLabel is how a session reads as a list row: its label among the listed
 // sessions (see client.SessionNames), carrying its namespace in the "*" (all
-// sessions) view where names from different namespaces sit side by side.
+// sessions) view where names from different namespaces sit side by side — one
+// on another machine marked ⇄, as in the header.
 func (m *Model) sessionLabel(s proto.Session, names map[string]string) string {
 	name := names[s.ID]
-	if m.ns == proto.AllNamespaces {
-		return name + "  (" + m.nsLabel(s.Namespace) + ")"
+	if m.ns != proto.AllNamespaces {
+		return name
 	}
 
-	return name
+	ns := m.nsLabel(s.Namespace)
+	if n, ok := m.nsByID(s.Namespace); ok && n.IsRemote() {
+		ns = "⇄ " + ns
+	}
+
+	return name + "  (" + ns + ")"
 }
 
 // refreshCurrent relabels the session this menu is framed inside, which a rename

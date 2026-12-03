@@ -118,16 +118,30 @@ func TestRemoteNamespace(t *testing.T) {
 		return err == nil && len(list) == 1 && list[0].ID == "w1"
 	})
 
+	// The namespace says how many it has, while connected.
+	ns, _ = b.namespace(work.ID)
+	b.Eq(ns.Sessions, 1)
+
 	b.eventually("the rename is followed", func() bool {
 		ns, _ := b.namespace(work.ID)
 
 		return ns.Name == "job"
 	})
 
-	// The "*" view stays local.
+	// The "*" view has it too, beside this machine's sessions.
+	def, err := b.st.EnsureDefaultNamespace()
+	b.E(err)
+	b.E(b.st.SaveSession(store.Session{ID: "b1", Name: "b1", Namespace: def.ID}))
+
 	all, err := b.c.Sessions(proto.AllNamespaces)
 	b.E(err)
-	b.Len(all, 0)
+
+	ids := make([]string, 0, len(all))
+	for _, sess := range all {
+		ids = append(ids, sess.ID)
+	}
+
+	b.Eq(ids, []string{"b1", "w1"})
 
 	got, err := b.c.Session(work.ID, "w1")
 	b.E(err)

@@ -48,16 +48,25 @@ func exitedSessionNotice(name string) []byte { return notice("[tm exited session
 
 // ExitedNotice is shown when tm leaves for the launching shell (the /exit
 // command, or esc/Ctrl-C at the top level). It says how many sessions are left
-// running in the background — leaving tm stops none of them — with the count in
-// the accent color, the way the other notices pick out a session's name.
-func ExitedNotice(running int) []byte {
-	switch running {
-	case 0:
+// running — leaving tm stops none of them — on this machine, and when there
+// are any in the connected namespaces of other machines, there: "1 local, 2
+// remote sessions still running". The counts are in the accent color, the way
+// the other notices pick out a session's name.
+func ExitedNotice(local, remote int) []byte {
+	noun := " sessions still running]"
+	if local+remote == 1 {
+		noun = " session still running]"
+	}
+
+	switch {
+	case remote > 0:
+		return []byte(noticeGrey + "[tm exited, " +
+			noticeAccent + strconv.Itoa(local) + noticeGrey + " local, " +
+			noticeAccent + strconv.Itoa(remote) + noticeGrey + " remote" + noun + noticeReset + "\r\n")
+	case local == 0:
 		return notice("[tm exited, no sessions running]", "", "")
-	case 1:
-		return notice("[tm exited, ", "1", " session still running]")
 	default:
-		return notice("[tm exited, ", strconv.Itoa(running), " sessions still running]")
+		return notice("[tm exited, ", strconv.Itoa(local), noun)
 	}
 }
 

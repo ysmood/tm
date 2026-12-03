@@ -120,7 +120,10 @@ what the system has:
   doesn't count as a use. Rows an Enter out of habit would regret are never remembered, so they
   never come first: `/exit`, `/detach-session`, `/stop-server`, rotating or no longer sharing an
   address, and uninstalling the service.
-- Leaving tm prints how many sessions it left running, e.g. `[tm exited, 2 sessions still running]`.
+- Leaving tm prints how many sessions it left running, e.g. `[tm exited, 2 sessions still running]`,
+  and apart, when the connected namespaces of other machines have some:
+  `[tm exited, 1 local, 2 remote sessions still running]`. A remote namespace is counted only
+  while connected; leaving tm doesn't connect one to count it.
 - Every change a command makes is noted above the menu — `[tm renamed session <old> → <new>]`,
   `[tm killed session <name>]`, … — the same way tm notes attaching, switching and detaching, so
   it stays in your scrollback.
@@ -196,7 +199,8 @@ line it is. Hyperlinks (OSC 8) are kept with their text.
 A namespace groups sessions; the menu shows only the current namespace's sessions.
 
 - The default namespace is named after the machine (its hostname, e.g. `laptop`), and can't be
-  dropped. The `*` namespace shows every session on this machine.
+  dropped. The `*` namespace shows every session: this machine's, and those of the namespaces
+  connected from other machines, marked ⇄.
 - tm stays in the namespace you switched to: coming back from a session keeps it, and the next `tm`
   opens there again (`last-namespace`). `TM_NAMESPACE` overrides that, and new sessions land in it.
   It takes a name or the first few characters of an id — `TM_NAMESPACE=work tm` starts in `work`,
@@ -250,7 +254,8 @@ A connected namespace is listed in `/use-namespace` with the machine it lives on
 - While the other machine can't be reached the namespace shows `offline` and tm keeps trying; if its
   address was rotated or it stopped being shared, it stays offline until you `/connect` again with
   the new address. If the other machine didn't let this one in, `/connect` says so.
-- The `*` namespace lists only this machine's sessions.
+- The `*` namespace lists their sessions beside this machine's, bringing up the connections it
+  needs; an offline namespace adds none.
 
 ### Reaching further
 
@@ -274,7 +279,7 @@ is the sharing machine's, with all of its namespaces — the ones it connected f
 many namespaces there are, how much disk tm's home takes, where it keeps its files and sockets, and
 the server's process id and uptime. It lists the namespaces you share, and the ones you connected,
 with their round-trip time and whether the connection is direct or relayed. Below that, each session
-in the current namespace (every session, in `*`) with its worker's process id, uptime and disk use —
+in the current namespace (every session of this machine, in `*`) with its worker's process id, uptime and disk use —
 mostly its history log, so this is where to look before reaching for `/clear-history`.
 
 ## Upgrading

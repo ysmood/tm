@@ -59,8 +59,9 @@ type NamespaceAPI interface {
 
 // SessionAPI manages sessions.
 type SessionAPI interface {
-	// Sessions lists the sessions in namespace ns, or every local session for
-	// proto.AllNamespaces. Sessions whose process has died are removed first.
+	// Sessions lists the sessions in namespace ns, or every session for
+	// proto.AllNamespaces — this machine's and the connected namespaces'.
+	// Sessions whose process has died are removed first.
 	Sessions(ns string) ([]proto.Session, error)
 	// Session looks one session up.
 	Session(ns, id string) (proto.Session, error)

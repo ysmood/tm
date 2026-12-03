@@ -141,7 +141,7 @@ func (s *Server) namespaces(scope string) ([]proto.Namespace, error) {
 		}
 
 		if ns.IsRemote() {
-			ns.State = s.remoteState(ns.ID)
+			ns.State, ns.Sessions = s.remoteState(ns.ID), s.remoteCount(ns.ID)
 		} else {
 			ns.State = s.shareState(ns.ID)
 		}
@@ -306,7 +306,15 @@ func (s *Server) handleSessions(op string, a proto.Args) (any, error) {
 			return nil, err
 		}
 
-		return s.markIncompatible(list), nil
+		list = s.markIncompatible(list)
+
+		// Only a local caller asks for "*": a scoped one's list is narrowed to
+		// its namespace.
+		if a.NS == proto.AllNamespaces {
+			list = append(list, s.remoteSessions()...)
+		}
+
+		return list, nil
 	case proto.OpSessionsGet:
 		return s.core.Session(a.NS, a.ID)
 	case proto.OpSessionsPropose:
