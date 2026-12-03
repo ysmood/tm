@@ -38,6 +38,32 @@ server crash nor an upgrade kills your shells:
 A reboot ends every session. The server comes back with the next `tm`, or at login with
 [a service](#starting-at-login).
 
+### Who starts the server
+
+`tm` doesn't start the server as a process of its own: it asks the system's service manager to,
+and the server starts the workers. Detaching a process (`setsid`, reparenting to init) only keeps
+it from being hung up when its terminal closes. The process stays in the group the OS keeps for
+the app it was started from — a *coalition* on macOS, a cgroup on Linux — and the OS can kill that
+group whole:
+
+- macOS kills an app's whole coalition when the app is force quit. A server started from VS Code's
+  terminal, and every session's worker that server started, went down with VS Code. While such
+  processes live, the Dock can keep showing the app as running after it quit, inviting just that.
+- On Linux, systemd-oomd kills a whole cgroup under memory pressure: a terminal app's, with every
+  session started from it.
+
+So `tm` starts the server the way a service manager starts services, in a group of its own:
+
+- On macOS, launchd starts it: the [agent](#starting-at-login) when it is installed, otherwise a
+  job `tm` loads from `~/.tm/server.plist` (`io.github.ysmood.tm-server`, `tm-<hash>-server` for
+  another home), kept loaded until you log out.
+- On Linux, the user's systemd starts it: the [unit](#starting-at-login) when it is installed,
+  otherwise a transient unit `tm-server-<random>.service`. systemd keeps a stopped one listed until
+  the last session started under it ends.
+- Where there is no service manager to ask — a Linux without a user systemd, as in most containers,
+  Windows — or it refuses, `tm` starts the server itself, as a detached process, and says why in
+  `~/.tm/server.log`. `TM_DIRECT_SERVER=1` has it always do so.
+
 A session whose worker died (a crash, `kill -9`, a reboot) is removed as soon as the server
 notices. tm knows it is dead because its `worker.lock` is no longer locked — the OS drops the lock
 however the process ends — so this holds even when the old process id has since been reused by an
@@ -60,6 +86,7 @@ directory per session:
 ```
 ~/.tm/server.lock                          # held by the running server
 ~/.tm/server.log                           # the server's own diagnostics
+~/.tm/server.plist                         # macOS: the launchd job the server is started with
 ~/.tm/last-namespace                       # the namespace tm opens in, the one last switched to
 ~/.tm/recent                               # the menu rows used last, newest first
 ~/.tm/namespaces/<namespace_id>/meta.json  # the namespace's name
@@ -298,11 +325,12 @@ directory `tm` is in, install the new version the way you installed it, then run
 
 ## Environment variables
 
-| Variable          | What it does                                                         |
-| ----------------- | -------------------------------------------------------------------- |
-| `TM_HOME`         | where tm keeps its state (default `~/.tm`); one server per home      |
-| `TM_RUNTIME`      | where the sockets go (default `/tmp/tm-<uid>`)                       |
-| `TM_NAMESPACE`    | the namespace tm opens in, instead of the last one switched to       |
-| `TM_DERP_MAP_URL` | a relay list of your own, instead of Tailscale's public relays       |
-| `TM_INSTALL_DIR`  | `install.sh`: where to put `tm`                                      |
-| `TM_VERSION`      | `install.sh`: the release to install, e.g. `v0.2.0`                  |
+| Variable           | What it does                                                         |
+| ------------------ | -------------------------------------------------------------------- |
+| `TM_HOME`          | where tm keeps its state (default `~/.tm`); one server per home      |
+| `TM_RUNTIME`       | where the sockets go (default `/tmp/tm-<uid>`)                       |
+| `TM_NAMESPACE`     | the namespace tm opens in, instead of the last one switched to       |
+| `TM_DERP_MAP_URL`  | a relay list of your own, instead of Tailscale's public relays       |
+| `TM_DIRECT_SERVER` | start the server as tm's own process, not through launchd or systemd |
+| `TM_INSTALL_DIR`   | `install.sh`: where to put `tm`                                      |
+| `TM_VERSION`       | `install.sh`: the release to install, e.g. `v0.2.0`                  |

@@ -16,3 +16,6 @@ func (s *Service) Uninstall() (bool, error) { return false, ErrUnsupported }
 
 // Status fails: tm knows no service manager on this system.
 func (s *Service) Status() (State, error) { return State{Running: s.running()}, ErrUnsupported }
+
+// Start fails: tm knows no service manager to start the server with here.
+func (s *Service) Start() error { return ErrUnsupported }

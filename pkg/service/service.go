@@ -3,6 +3,11 @@
 // on Linux, a Run entry in the registry on Windows — so the namespaces a
 // machine shares are back after a reboot without anyone running tm first.
 //
+// Start has the service manager start the server on demand, the way tm starts
+// it when it needs one: the installed service, or a one-off job of the
+// manager's own where none is, so the server runs apart from the app tm was
+// started in (see the OS's Start).
+//
 // The service only starts the server. A server it started is like any other:
 // stopping the service (or uninstalling it) ends the server without a Bye, the
 // way a crash would, so attached terminals reconnect, a new server starts on

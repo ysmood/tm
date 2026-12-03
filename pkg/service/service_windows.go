@@ -88,3 +88,7 @@ func (s *Service) Status() (State, error) {
 
 	return st, nil
 }
+
+// Start fails: the registry starts nothing on demand, so tm starts the server
+// itself (see launch.Server).
+func (s *Service) Start() error { return ErrUnsupported }

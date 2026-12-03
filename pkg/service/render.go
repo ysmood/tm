@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"path/filepath"
 	"strings"
+
+	"github.com/ysmood/tm/pkg/config"
 )
 
 // The files each service manager is given are rendered here, whatever the OS
@@ -13,12 +16,57 @@ import (
 // launchdLabel is the service's launchd label.
 func (s *Service) launchdLabel() string { return "io.github.ysmood." + s.Name }
 
+// jobName names the server Start has the service manager run on demand, where
+// no service is installed: the service's name, with "-server".
+func (s *Service) jobName() string { return s.Name + "-server" }
+
+// jobLabel is the launchd label of the on-demand job (see jobPlist).
+func (s *Service) jobLabel() string { return "io.github.ysmood." + s.jobName() }
+
+// jobEnv is the environment of a server started on demand: the pinned one (see
+// pinnedEnv), with where its home and sockets are always pinned, as a server
+// tm starts itself has them (see launch.Env) — the tm asking for it may have
+// been handed paths its own environment doesn't name.
+func (s *Service) jobEnv() []string {
+	env := make([]string, 0, len(s.Env)+2)
+
+	for _, kv := range s.Env {
+		if !strings.HasPrefix(kv, config.EnvHome+"=") && !strings.HasPrefix(kv, config.EnvRuntime+"=") {
+			env = append(env, kv)
+		}
+	}
+
+	env = append(env, config.EnvHome+"="+s.Paths.Home)
+
+	if rt := s.Paths.Runtime; rt != "" {
+		if abs, err := filepath.Abs(rt); err == nil {
+			rt = abs
+		}
+
+		env = append(env, config.EnvRuntime+"="+rt)
+	}
+
+	return env
+}
+
 // launchdPlist is the launchd agent running the server. KeepAlive restarts a
 // server that crashed, but not one that exited cleanly — stopped, or because
-// another server already holds the home. AbandonProcessGroup leaves the
-// sessions' workers alone when launchd stops the server (they run in sessions
-// of their own anyway).
-func (s *Service) launchdPlist() string {
+// another server already holds the home.
+func (s *Service) launchdPlist() string { return s.plist(s.launchdLabel(), s.Env, true) }
+
+// jobPlist is the launchd job Start loads to run the server on demand where
+// no agent is installed: the agent's, under a label of its own, with jobEnv,
+// and never restarted by launchd — whoever needs a server next starts it
+// again, as they would one tm started itself.
+func (s *Service) jobPlist() string { return s.plist(s.jobLabel(), s.jobEnv(), false) }
+
+// plist is a launchd job running `tm server` under label with env, kept alive
+// as the agent is when keepAlive. AbandonProcessGroup leaves the sessions'
+// workers alone when launchd stops the server (they run in sessions of their
+// own anyway). The workers, and the shells they run, are in the job's
+// coalition, so ProcessType Interactive gives them what an app has: what they
+// run is the user's own work, not a background daemon's.
+func (s *Service) plist(label string, env []string, keepAlive bool) string {
 	var b strings.Builder
 
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
@@ -29,18 +77,18 @@ func (s *Service) launchdPlist() string {
 	w(`<plist version="1.0">`)
 	w(`<dict>`)
 	w("\t<key>Label</key>")
-	str("\t", s.launchdLabel())
+	str("\t", label)
 	w("\t<key>ProgramArguments</key>")
 	w("\t<array>")
 	str("\t\t", s.Exe)
 	str("\t\t", "server")
 	w("\t</array>")
 
-	if len(s.Env) > 0 {
+	if len(env) > 0 {
 		w("\t<key>EnvironmentVariables</key>")
 		w("\t<dict>")
 
-		for _, kv := range s.Env {
+		for _, kv := range env {
 			k, v, _ := strings.Cut(kv, "=")
 			w("\t\t<key>%s</key>", html.EscapeString(k))
 			str("\t\t", v)
@@ -53,22 +101,19 @@ func (s *Service) launchdPlist() string {
 		{"WorkingDirectory", s.Paths.Home},
 		{"StandardOutPath", s.Paths.ServerLog()},
 		{"StandardErrorPath", s.Paths.ServerLog()},
+		{"ProcessType", "Interactive"},
 	} {
 		w("\t<key>%s</key>", kv[0])
 		str("\t", kv[1])
 	}
 
-	w(`	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>AbandonProcessGroup</key>
-	<true/>
-</dict>
-</plist>`)
+	w("\t<key>RunAtLoad</key>\n\t<true/>")
+
+	if keepAlive {
+		w("\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>")
+	}
+
+	w("\t<key>AbandonProcessGroup</key>\n\t<true/>\n</dict>\n</plist>")
 
 	return b.String()
 }
@@ -104,6 +149,29 @@ func (s *Service) systemdUnit() string {
 	w("WantedBy=default.target")
 
 	return b.String()
+}
+
+// systemdRunArgs are the arguments of the systemd-run that Start runs the server
+// on demand with, where no unit is installed: a transient unit named unit, run
+// as the installed one would be, which systemd unloads once it is done with it
+// (--collect) — but only once its cgroup is empty, so the sessions' workers,
+// which are in it, keep it until they end. Values reach systemd over D-Bus,
+// where nothing is expanded, so they need no escaping.
+func (s *Service) systemdRunArgs(unit string) []string {
+	args := []string{
+		"--user", "--quiet", "--collect",
+		"--unit=" + unit,
+		"--working-directory=" + s.Paths.Home,
+		"--property=StandardOutput=append:" + s.Paths.ServerLog(),
+		"--property=StandardError=inherit",
+		"--property=KillMode=process",
+	}
+
+	for _, kv := range s.jobEnv() {
+		args = append(args, "--setenv="+kv)
+	}
+
+	return append(args, "--", s.Exe, "server")
 }
 
 // systemdEscape escapes the specifiers systemd expands in a unit's values.

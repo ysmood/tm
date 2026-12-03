@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,9 @@ import (
 
 	"github.com/ysmood/tm/pkg/config"
 )
+
+// testPATH is the PATH the tests' services are installed from.
+const testPATH = "PATH=/bin"
 
 // testService is the service for a home under a temporary user home, with the
 // given environment, its service manager faked by fake.
@@ -85,6 +89,36 @@ func TestLaunchdPlist(t *testing.T) {
 	g.Has(plist, "a&amp;b")
 	g.Has(plist, "<key>AbandonProcessGroup</key>\n\t<true/>")
 	g.Has(plist, "<key>SuccessfulExit</key>\n\t\t<false/>")
+	g.Has(plist, "<key>ProcessType</key>\n\t<string>Interactive</string>")
+
+	lintPlist(t, s, plist)
+}
+
+// The job a server is started on demand with is the agent's, under a label of
+// its own, telling the server where its home and sockets are — those the tm
+// asking for it uses, whatever its environment says — and not kept alive.
+func TestJobPlist(t *testing.T) {
+	g := got.T(t)
+
+	s, _ := testService(t, ".tm", []string{testPATH, config.EnvRuntime + "=/elsewhere"})
+	plist := s.jobPlist()
+
+	g.Has(plist, "<string>io.github.ysmood.tm-server</string>")
+	g.Has(plist, "<key>TM_HOME</key>\n\t\t<string>"+s.Paths.Home+"</string>")
+	g.Has(plist, "<key>TM_RUNTIME</key>\n\t\t<string>"+s.Paths.Runtime+"</string>")
+	g.False(strings.Contains(plist, "/elsewhere"))
+	g.Has(plist, "<key>ProcessType</key>\n\t<string>Interactive</string>")
+	g.Has(plist, "<key>AbandonProcessGroup</key>\n\t<true/>")
+	g.False(strings.Contains(plist, "KeepAlive"))
+
+	lintPlist(t, s, plist)
+}
+
+// lintPlist checks plist is one launchd can read, where plutil is there to say.
+func lintPlist(t *testing.T, s *Service, plist string) {
+	t.Helper()
+
+	g := got.T(t)
 
 	plutil, err := exec.LookPath("plutil")
 	if err != nil {
@@ -96,6 +130,27 @@ func TestLaunchdPlist(t *testing.T) {
 
 	out, err := exec.Command(plutil, "-lint", path).CombinedOutput()
 	g.Desc("%s", out).E(err)
+}
+
+// The transient unit a server is started on demand with runs `tm server` as the
+// installed unit does: in the home, logging to the server log, stopping only the
+// server, and with the home and sockets the tm asking for it uses.
+func TestSystemdRunArgs(t *testing.T) {
+	g := got.T(t)
+
+	s, _ := testService(t, "other", []string{testPATH, config.EnvRuntime + "=/elsewhere"})
+	args := s.systemdRunArgs("tm-x.service")
+
+	g.Has(args, "--unit=tm-x.service")
+	g.Has(args, "--collect")
+	g.Has(args, "--working-directory="+s.Paths.Home)
+	g.Has(args, "--property=StandardOutput=append:"+s.Paths.ServerLog())
+	g.Has(args, "--property=KillMode=process")
+	g.Has(args, "--setenv="+testPATH)
+	g.Has(args, "--setenv="+config.EnvHome+"="+s.Paths.Home)
+	g.Has(args, "--setenv="+config.EnvRuntime+"="+s.Paths.Runtime)
+	g.False(slices.Contains(args, "--setenv="+config.EnvRuntime+"=/elsewhere"))
+	g.Eq(args[len(args)-3:], []string{"--", "/opt/tm bin/tm", "server"})
 }
 
 // The systemd unit runs `tm server` with the pinned environment, escaped for

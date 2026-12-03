@@ -10,12 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/proto"
 )
 
@@ -357,4 +361,82 @@ func TestMenuUpgradeDevBuild(t *testing.T) {
 	tm.write(keyEnter) // back to the menu
 	tm.write(keyCtrlC)
 	tm.waitExit()
+}
+
+// A server tm needs is started by the OS service manager — a launchd job of its
+// own on macOS, a transient systemd unit on Linux — rather than by the tm that
+// needed it, so the app that tm runs in can't take it down with it, and the
+// sessions' workers, which the server starts, live where it does.
+func TestServerUnderServiceManager(t *testing.T) {
+	e := setupTM(t)
+
+	var job string
+
+	switch runtime.GOOS {
+	case "darwin":
+		domain := "gui/" + strconv.Itoa(os.Getuid())
+		if exec.Command("launchctl", "print", domain).Run() != nil {
+			t.Skip("no GUI login session for launchd to start the server in")
+		}
+
+		job = domain + "/io.github.ysmood.tm-" + e.paths.HomeHash() + "-server"
+	case "linux":
+		if exec.Command("systemctl", "--user", "show-environment").Run() != nil {
+			t.Skip("no systemd user manager to start the server with")
+		}
+	default:
+		t.Skip("no service manager tm starts the server with")
+	}
+
+	// Stop the server for good before unloading its job, so the worker doesn't
+	// restart it in between; the harness kills the worker after.
+	e.Cleanup(func() {
+		stop := exec.Command(e.bin, "server", "--stop")
+		stop.Env = e.env
+		_ = stop.Run()
+
+		if job != "" {
+			_ = exec.Command("launchctl", "bootout", job).Run()
+		}
+	})
+
+	detach := exec.Command(e.bin, "server", "--detach")
+	detach.Env = append(slices.Clone(e.env), config.EnvDirectServer+"=")
+	out, err := detach.CombinedOutput()
+	e.Desc("%s", out).E(err)
+
+	pid := e.serverPID()
+	worker := e.spawn("aaa")
+	e.Eq(parentOf(e, worker), pid)
+
+	if job != "" {
+		out, err := exec.Command("launchctl", "print", job).CombinedOutput()
+		e.Desc("%s", out).E(err)
+		e.Has(string(out), "\tpid = "+strconv.Itoa(pid)+"\n")
+
+		return
+	}
+
+	cgroup := func(pid int) string {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
+		e.E(err)
+
+		return string(b)
+	}
+
+	e.Has(cgroup(pid), "/tm-"+e.paths.HomeHash()+"-server-")
+	e.Eq(cgroup(worker), cgroup(pid))
+}
+
+// parentOf is the parent process id of pid.
+func parentOf(e *tmEnv, pid int) int {
+	e.Helper()
+
+	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
+	e.E(err)
+
+	ppid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	e.E(err)
+
+	return ppid
 }

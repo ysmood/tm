@@ -26,6 +26,11 @@ const EnvNamespace = "TM_NAMESPACE"
 // its DERP map URL.
 const EnvDERPMapURL = "TM_DERP_MAP_URL"
 
+// EnvDirectServer has tm, when it is set to anything but empty, start a server
+// it needs as a plain background process of its own, instead of asking the OS
+// service manager (launchd, systemd) to start it (see service.Service.Start).
+const EnvDirectServer = "TM_DIRECT_SERVER"
+
 // EnvRuntime overrides the directory holding tm's per-session unix sockets (unix
 // only). It defaults to /tmp/tm-<uid> (the home's sock directory on Android); set
 // it to relocate the sockets, e.g. onto a per-user runtime tmpfs. It must resolve

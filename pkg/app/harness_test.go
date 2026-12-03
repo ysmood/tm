@@ -153,7 +153,9 @@ func TestMain(m *testing.M) {
 // them runs: a POSIX shell and a known prompt — several tests assert on prompt
 // lines, which a developer's own PS1 would make untestable — and no TM_* inherited
 // from the developer's shell, where a stray TM_SESSION would make every tm under
-// test believe it was nested inside a session.
+// test believe it was nested inside a session. The servers tests start are
+// started directly (see config.EnvDirectServer), not left loaded in launchd or
+// systemd, one job per test home; TestServerUnderServiceManager covers that path.
 //
 // Doing it here rather than per test is what leaves the tests parallel: only the
 // per-test paths vary (see childEnv), so nothing writes to this environment again
@@ -168,6 +170,7 @@ func pinEnv() {
 
 	_ = os.Setenv("SHELL", testShell)
 	_ = os.Setenv("PS1", testPrompt)
+	_ = os.Setenv(config.EnvDirectServer, "1")
 }
 
 // tmEnv is one test's private tm installation: an isolated TM_HOME holding its

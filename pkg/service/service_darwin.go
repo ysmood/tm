@@ -48,18 +48,76 @@ func (s *Service) Install() error {
 		}
 	}
 
-	return s.bootstrap()
+	return s.bootstrap(s.Where())
 }
 
-// bootstrapTimeout bounds how long loading the agent is retried: launchd can
+// jobTarget is the on-demand job in its launchd domain.
+func (s *Service) jobTarget() string { return domain() + "/" + s.jobLabel() }
+
+// jobFile is where the on-demand job is kept: in the home, not with the
+// agents, so launchd doesn't load it at login.
+func (s *Service) jobFile() string { return filepath.Join(s.Paths.Home, "server.plist") }
+
+// Start has launchd start the home's server. A process keeps the coalition of
+// the app it was started from however it detaches — setsid, a new process
+// group, being reparented to launchd — and macOS kills an app's whole coalition
+// when the app is force quit: a server tm started itself from a terminal in an
+// app, and every session's worker that server started, would go down with it.
+// One launchd starts is in a coalition of its own, which the workers inherit.
+//
+// It kickstarts the agent when one is installed, and otherwise the job jobFile
+// keeps, loading it first unless it is loaded, from that very file, already.
+// A job whose server runs is left alone: that server answers soon, or exits on
+// the server lock.
+func (s *Service) Start() error {
+	if _, err := os.Stat(s.Where()); err == nil {
+		if _, err := s.run("launchctl", "kickstart", s.target()); err == nil {
+			return nil
+		}
+	}
+
+	path, content := s.jobFile(), s.jobPlist()
+	_, current := fileState(path, content)
+
+	out, err := s.run("launchctl", "print", s.jobTarget())
+	loaded := err == nil
+
+	switch {
+	case loaded && pidLine.MatchString(out):
+		return nil
+	case loaded && current:
+		_, err := s.run("launchctl", "kickstart", s.jobTarget())
+
+		return err
+	case !current:
+		if err := s.installFile(path, content); err != nil {
+			return err
+		}
+	}
+
+	if loaded {
+		if _, err := s.run("launchctl", "bootout", s.jobTarget()); err != nil {
+			return err
+		}
+
+		return s.bootstrap(path)
+	}
+
+	_, err = s.run("launchctl", "bootstrap", domain(), path)
+
+	return err
+}
+
+// bootstrapTimeout bounds how long loading a job is retried: launchd can
 // refuse it for a moment after the old one was unloaded.
 const bootstrapTimeout = 5 * time.Second
 
-func (s *Service) bootstrap() error {
+// bootstrap loads the job in file, retrying while launchd refuses it.
+func (s *Service) bootstrap(file string) error {
 	deadline := time.Now().Add(bootstrapTimeout)
 
 	for {
-		_, err := s.run("launchctl", "bootstrap", domain(), s.Where())
+		_, err := s.run("launchctl", "bootstrap", domain(), file)
 		if err == nil || time.Now().After(deadline) {
 			return err
 		}

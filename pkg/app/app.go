@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"os"
+	"os/exec"
 	"time"
 
 	"github.com/ysmood/tm/pkg/client"
@@ -17,6 +18,7 @@ import (
 	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/server"
+	"github.com/ysmood/tm/pkg/service"
 	"github.com/ysmood/tm/pkg/store"
 	"github.com/ysmood/tm/pkg/worker"
 )
@@ -60,7 +62,7 @@ func Dialer(p config.Paths, exe string) client.Dialer {
 			return nc, nil
 		}
 
-		if err := launch.Server(exe, p); err != nil {
+		if err := startServer(exe, p); err != nil {
 			return nil, err
 		}
 
@@ -79,6 +81,47 @@ func Dialer(p config.Paths, exe string) client.Dialer {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+}
+
+// startServer starts home p's server from exe, in the background. Where the OS
+// has a service manager it has it start the server (see service.Service.Start),
+// so the server — and every session's worker it starts — runs apart from
+// whatever app this tm runs in, which could otherwise take them down with it.
+// It starts the server itself where there is none — or none installed, such as
+// a Linux without systemd — when that fails (saying why in the server's log),
+// or when EnvDirectServer says to.
+func startServer(exe string, p config.Paths) error {
+	if os.Getenv(config.EnvDirectServer) != "" {
+		return launch.Server(exe, p)
+	}
+
+	svc, err := service.New(exe, p, os.Environ())
+	if err == nil {
+		err = svc.Start()
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, service.ErrUnsupported) && !errors.Is(err, exec.ErrNotFound) {
+		logServerf(p, "start the server under the service manager: %v; starting it directly", err)
+	}
+
+	return launch.Server(exe, p)
+}
+
+// logServerf adds a line to home p's server log, which is where the reason a
+// server is the way it is gets looked for.
+func logServerf(p config.Paths, format string, args ...any) {
+	f, err := os.OpenFile(p.ServerLog(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+
+	defer func() { _ = f.Close() }()
+
+	log.New(f, "", log.LstdFlags).Printf(format, args...)
 }
 
 // ServerMode is what `tm server` does.
@@ -248,7 +291,7 @@ func RunWorker(id string) error {
 		w.OnServerLost(func() {
 			time.Sleep(rand.N(maxRestartDelay))
 
-			if err := launch.Server(exe, st.Paths()); err != nil {
+			if err := startServer(exe, st.Paths()); err != nil {
 				fmt.Fprintln(os.Stderr, "tm worker: restart the server:", err)
 			}
 		})

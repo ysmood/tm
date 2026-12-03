@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 func TestInstallSystemd(t *testing.T) {
 	g := got.T(t)
 
-	s, f := testService(t, ".tm", []string{"PATH=/bin"})
+	s, f := testService(t, ".tm", []string{testPATH})
 	f.answer = func(call string) (string, error) {
 		switch {
 		case strings.Contains(call, " is-enabled "):
@@ -102,4 +103,44 @@ func TestStatusLinger(t *testing.T) {
 	lines, err = s.Run(ActionStatus)
 	g.E(err)
 	g.Eq(lines, []string{enabled, stopped})
+}
+
+// With no unit installed, Start runs the server as a transient unit, named
+// anew each time; with one installed, it starts that, and falls back to a
+// transient one when systemd won't.
+func TestStartSystemd(t *testing.T) {
+	g := got.T(t)
+
+	s, f := testService(t, ".tm", []string{testPATH})
+
+	g.E(s.Start())
+	g.Len(f.calls, 1)
+	g.Has(f.calls[0], "systemd-run --user --quiet --collect --unit=tm-server-")
+	g.Has(f.calls[0], " -- /opt/tm bin/tm server")
+
+	first := f.calls[0]
+	f.calls = nil
+
+	g.E(s.Start())
+	g.Neq(f.calls[0], first)
+
+	g.E(s.installFile(s.Where(), s.systemdUnit()))
+
+	f.calls = nil
+
+	g.E(s.Start())
+	g.Eq(f.calls, []string{"systemctl --user start tm.service"})
+
+	f.answer = func(call string) (string, error) {
+		if strings.HasPrefix(call, "systemctl ") {
+			return "", errors.New("unit tm.service is masked")
+		}
+
+		return "", nil
+	}
+	f.calls = nil
+
+	g.E(s.Start())
+	g.Len(f.calls, 2)
+	g.Has(f.calls[1], "systemd-run --user ")
 }

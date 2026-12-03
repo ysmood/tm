@@ -1,6 +1,8 @@
 package service
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -47,6 +49,35 @@ func (s *Service) Install() error {
 	}
 
 	_, err := s.systemctl(op, s.unit())
+
+	return err
+}
+
+// Start has the user's systemd start the home's server. A process keeps the
+// cgroup of the app it was started from however it detaches, and a cgroup can
+// be killed whole — by systemd-oomd under memory pressure, say: a server tm
+// started itself from a terminal in an app, and every session's worker that
+// server started, would go down with the app's. One systemd starts is in a
+// cgroup of its own, which the workers inherit.
+//
+// It starts the unit when one is installed, and otherwise a transient one.
+// Each transient unit is named anew: one whose server stopped stays loaded for
+// as long as workers it started run in its cgroup, and systemd won't load
+// another under its name.
+func (s *Service) Start() error {
+	if _, err := os.Stat(s.Where()); err == nil {
+		if _, err := s.systemctl("start", s.unit()); err == nil {
+			return nil
+		}
+	}
+
+	if err := os.MkdirAll(s.Paths.Home, 0o700); err != nil {
+		return err
+	}
+
+	unit := fmt.Sprintf("%s-%08x.service", s.jobName(), rand.Uint32())
+
+	_, err := s.run("systemd-run", s.systemdRunArgs(unit)...)
 
 	return err
 }
