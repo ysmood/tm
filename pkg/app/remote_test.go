@@ -88,6 +88,41 @@ func TestConnectRemoteNamespace(t *testing.T) {
 	a.Len(sessions, 1)
 }
 
+// Exiting a session of a namespace on another machine ends it there, and the
+// menu tm goes back to no longer lists it — and keeps following the namespace.
+func TestExitRemoteSession(t *testing.T) {
+	a, b, addr := sharedPair(t)
+
+	tm := b.start()
+	tm.must(menuRow)
+
+	mark := tm.mark()
+	tm.write("/connect" + keyEnter)
+	tm.mustFrom(mark, "Paste the address")
+
+	mark = tm.mark()
+	tm.write(addr + keyEnter)
+	tm.mustFromRemote(mark, "connected to")
+
+	tm.enterRemote("aaa")
+	tm.run("REMOTE")
+
+	mark = tm.mark()
+	tm.write("exit" + keyEnter)
+	tm.mustFrom(mark, exitedSess)
+	tm.mustFrom(mark, menuRow)
+
+	tm.mustMenu(func(menu string) bool { return !strings.Contains(menu, "aaa") }, "not list aaa")
+
+	a.True(a.recordGone("aaa"))
+
+	a.spawn("bbb")
+	tm.mustMenu(func(menu string) bool { return strings.Contains(menu, "bbb") }, "list bbb")
+
+	tm.write(keyEsc)
+	tm.waitExit()
+}
+
 // When the sharing machine's server crashes, the namespace shows offline on the
 // other machine, and comes back once the server does — its worker restarts it
 // with the same address.

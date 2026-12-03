@@ -676,6 +676,9 @@ func showMenu(api client.API, status, ns string, cur menuState) (tui.Model, erro
 	}
 
 	final, err := tea.NewProgram(m).Run()
+
+	m.Close()
+
 	if err != nil {
 		return tui.Model{}, err
 	}

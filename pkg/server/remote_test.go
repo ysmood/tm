@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 )
@@ -145,4 +146,65 @@ func TestRemoteNamespace(t *testing.T) {
 
 	_, ok = b.namespace(work.ID)
 	b.False(ok)
+}
+
+// A session that ends while the remote namespace's list is being fetched stays
+// off it: the list, made before it ended, is fetched again.
+func TestRemoteListKeepsEndedSession(t *testing.T) {
+	g := got.T(t)
+
+	r := &remote{sessions: []proto.Session{{ID: "a"}, {ID: "b"}}}
+
+	fetches := 0
+
+	g.E(r.fetchSessions(func() ([]proto.Session, error) {
+		fetches++
+		if fetches == 1 {
+			r.drop("a")
+
+			return []proto.Session{{ID: "a"}, {ID: "b"}}, nil
+		}
+
+		return []proto.Session{{ID: "b"}}, nil
+	}))
+
+	g.Eq(fetches, 2)
+	g.Eq(r.sessions, []proto.Session{{ID: "b"}})
+}
+
+// A dropped remote namespace stays dropped: what was following it then — a
+// terminal letting go of one of its sessions, a refresh on its way, a lookup —
+// neither starts it again, opens it a tunnel nothing would close, nor saves it
+// back.
+func TestDroppedRemoteStaysDropped(t *testing.T) {
+	ts := setupServer(t)
+	srv := ts.srv
+
+	ns := store.Namespace{ID: "far", Name: "far", CreatedAt: time.Now(), Remote: &proto.Remote{Addr: "x"}}
+	ts.E(srv.core.st.SaveNamespace(ns))
+
+	r := &remote{id: ns.ID, ns: ns, closed: make(chan struct{})}
+
+	srv.mu.Lock()
+	srv.remotes[ns.ID] = r
+	srv.mu.Unlock()
+
+	ts.E(ts.c.DropNamespace(ns.ID))
+
+	srv.use(r)
+
+	r.mu.Lock()
+	running := r.running
+	r.mu.Unlock()
+	ts.False(running)
+
+	_, err := r.dialWith(srv.topt)
+	ts.Is(err, errRemoteDropped)
+
+	srv.syncRemote(r, "renamed", "elsewhere")
+
+	_, err = srv.core.st.GetNamespace(ns.ID)
+	ts.Err(err)
+
+	ts.True(srv.remote(ns.ID) == nil)
 }

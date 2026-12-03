@@ -278,18 +278,23 @@ func (s *Server) handleNamespaces(op string, a proto.Args) (res any, ok bool, er
 	return res, true, err
 }
 
-// drop drops namespace id, first stopping sharing it. The caller holds
-// s.recordMu.
+// drop drops namespace id, first stopping sharing it, and stops following it
+// when it is a remote one — after deleting its record, so nothing looking it up
+// meanwhile follows it again (see remote). The caller holds s.recordMu.
 func (s *Server) drop(id string) error {
-	s.forgetRemote(id)
-
 	if ns, err := s.core.st.GetNamespace(id); err == nil && ns.Shared && !ns.Default {
 		if err := s.unshare(id); err != nil {
 			return err
 		}
 	}
 
-	return s.core.DropNamespace(id)
+	if err := s.core.DropNamespace(id); err != nil {
+		return err
+	}
+
+	s.forgetRemote(id)
+
+	return nil
 }
 
 // handleSessions carries out the session requests.

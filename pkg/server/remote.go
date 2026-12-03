@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -50,13 +51,17 @@ type remote struct {
 	state    string
 	sessions []proto.Session
 	c        *client.Client
+	// drops counts the sessions taken off sessions as they ended here (see
+	// drop), so a list fetched across one is known to be stale.
+	drops int
 	// running is set while the watch loop runs; attaches counts the streams
 	// relayed through the tunnel; lastUse is when it was last needed.
 	running  bool
 	attaches int
 	lastUse  time.Time
 	// gone is set once the address stopped working for good — rotated or
-	// unshared — so nothing retries it until /connect gives a new one.
+	// unshared — so nothing retries it until /connect gives a new one, and
+	// once the namespace was dropped (see close).
 	gone bool
 
 	closed chan struct{}
@@ -74,22 +79,48 @@ func (s *Server) remote(id string) *remote {
 	s.mu.Unlock()
 
 	if r == nil {
-		ns, err := s.core.st.GetNamespace(id)
-		if err != nil || !ns.IsRemote() {
+		if r = s.register(id); r == nil {
 			return nil
 		}
-
-		key := s.remoteKey(id)
-
-		s.mu.Lock()
-		if r = s.remotes[id]; r == nil {
-			r = &remote{id: id, key: key, ns: ns, closed: make(chan struct{})}
-			s.remotes[id] = r
-		}
-		s.mu.Unlock()
 	}
 
 	s.use(r)
+
+	return r
+}
+
+// register starts following remote namespace id, returning nil when id is no
+// remote namespace — or no longer one.
+func (s *Server) register(id string) *remote {
+	ns, err := s.core.st.GetNamespace(id)
+	if err != nil || !ns.IsRemote() {
+		return nil
+	}
+
+	key := s.remoteKey(id)
+
+	s.mu.Lock()
+
+	r := s.remotes[id]
+	if r == nil {
+		r = &remote{id: id, key: key, ns: ns, closed: make(chan struct{})}
+		s.remotes[id] = r
+	}
+	s.mu.Unlock()
+
+	// A drop deletes the record before it forgets the remote, so one that
+	// forgot before r was registered has deleted it by now.
+	if _, err := s.core.st.GetNamespace(id); err != nil {
+		s.mu.Lock()
+		if s.remotes[id] == r {
+			delete(s.remotes, id)
+		}
+		s.mu.Unlock()
+
+		r.close()
+
+		return nil
+	}
 
 	return r
 }
@@ -120,19 +151,29 @@ func (s *Server) use(r *remote) {
 // too, the tunnel is rebuilt.
 func (r *remote) dialWith(opt transport.Options) (net.Conn, error) {
 	try := func() (net.Conn, error) {
+		tun, err := r.tunnel(opt)
+		if err != nil {
+			return nil, err
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), remoteDialTimeout)
 		defer cancel()
 
-		return r.tunnel(opt).Dial(ctx)
+		return tun.Dial(ctx)
 	}
 
 	nc, err := try()
-	if err == nil {
-		return nc, nil
+	if err == nil || errors.Is(err, errRemoteDropped) {
+		return nc, err
+	}
+
+	tun, err := r.tunnel(opt)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), remoteDialTimeout)
-	_, perr := r.tunnel(opt).Ping(ctx)
+	_, perr := tun.Ping(ctx)
 
 	cancel()
 
@@ -152,18 +193,29 @@ func (r *remote) dialWith(opt transport.Options) (net.Conn, error) {
 	return try()
 }
 
-// tunnel returns the remote's tunnel, making one when there is none.
-func (r *remote) tunnel(opt transport.Options) *transport.Tunnel {
+// tunnel returns the remote's tunnel, making one when there is none — but not
+// for a dropped namespace, whose tunnel nothing would close.
+func (r *remote) tunnel(opt transport.Options) (*transport.Tunnel, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	select {
+	case <-r.closed:
+		return nil, errRemoteDropped
+	default:
+	}
 
 	if r.tun == nil {
 		opt.Identity = r.key
 		r.tun = transport.NewTunnel(r.ns.Remote.Addr, opt)
 	}
 
-	return r.tun
+	return r.tun, nil
 }
+
+// errRemoteDropped is what reaching a remote namespace that was dropped meanwhile
+// fails with.
+var errRemoteDropped = errors.New("the namespace was dropped")
 
 // remoteKey is the key this machine proves who it is to remote namespace id
 // with, read from the namespace's secret file — or made and saved there. Each
@@ -374,7 +426,9 @@ func (s *Server) wait(r *remote, d time.Duration) bool {
 // refreshRemote refetches the remote namespace's sessions — and its name and
 // host, which can change there — and tells local subscribers.
 func (s *Server) refreshRemote(r *remote, c *client.Client) error {
-	sessions, err := timed(func() ([]proto.Session, error) { return c.Sessions(r.id) })
+	err := r.fetchSessions(func() ([]proto.Session, error) {
+		return timed(func() ([]proto.Session, error) { return c.Sessions(r.id) })
+	})
 	if err != nil {
 		log.Printf("remote namespace %s: list sessions: %v", r.id, err)
 		s.setRemoteState(r, proto.StateOffline)
@@ -387,19 +441,74 @@ func (s *Server) refreshRemote(r *remote, c *client.Client) error {
 		s.syncRemote(r, list[0].Name, c.Host())
 	}
 
-	r.mu.Lock()
-	r.sessions = sessions
-	r.mu.Unlock()
-
 	s.setRemoteState(r, "")
 	s.broadcast(proto.Event{Kind: proto.EventSessions, NS: r.id})
 
 	return nil
 }
 
+// fetchSessions keeps the session list fetch returns as r's, fetching again
+// when a session was dropped while it was on its way: a list the remote server
+// made before the session ended would put it back.
+func (r *remote) fetchSessions(fetch func() ([]proto.Session, error)) error {
+	for {
+		r.mu.Lock()
+		drops := r.drops
+		r.mu.Unlock()
+
+		sessions, err := fetch()
+		if err != nil {
+			return err
+		}
+
+		r.mu.Lock()
+
+		fresh := r.drops == drops
+		if fresh {
+			r.sessions = sessions
+		}
+		r.mu.Unlock()
+
+		if fresh {
+			return nil
+		}
+	}
+}
+
+// drop takes session id, which ended, off r's list.
+func (r *remote) drop(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.sessions = slices.DeleteFunc(slices.Clone(r.sessions), func(sess proto.Session) bool { return sess.ID == id })
+	r.drops++
+}
+
+// dropRemoteSession takes session id, which ended, off r's list at once and
+// tells subscribers. The list is otherwise refreshed only once the remote
+// server's event about it has come back through the tunnel, by when the menu
+// has long reopened on the old one.
+func (s *Server) dropRemoteSession(r *remote, id string) {
+	r.drop(id)
+	s.broadcast(proto.Event{Kind: proto.EventSessions, NS: r.id})
+}
+
 // syncRemote records a remote namespace's name and host, as its server now
-// reports them.
+// reports them — unless it was dropped meanwhile, which saving would undo.
 func (s *Server) syncRemote(r *remote, name, host string) {
+	// A drop forgets r holding recordMu: either it is still known here, or
+	// its record is gone and must stay gone.
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
+	s.mu.Lock()
+	known := s.remotes[r.id] == r
+	s.mu.Unlock()
+
+	if !known {
+		return
+	}
+
 	r.mu.Lock()
 	changed := r.ns.Name != name || (host != "" && r.ns.Remote.Host != host)
 
@@ -496,10 +605,13 @@ func (r *remote) client() (*client.Client, error) {
 	return r.c, nil
 }
 
-// close stops r's watch loop and tunnel, for a namespace being dropped.
+// close stops r's watch loop and tunnel for good, for a namespace being
+// dropped.
 func (r *remote) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	r.gone = true
 
 	select {
 	case <-r.closed:

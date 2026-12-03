@@ -271,8 +271,10 @@ type Model struct {
 	nsList  []proto.Namespace
 	nsNames map[string]string
 	// events delivers the server's change events, or is nil when the API pushes
-	// none (see waitEvent).
+	// none (see waitEvent). closed ends the wait for them once the menu is done
+	// (see Close).
 	events <-chan proto.Event
+	closed chan struct{}
 
 	// curSession is the label of the session this tm is running inside (see
 	// client.SessionNames), or "" when not launched from within a session. Shown
@@ -364,7 +366,10 @@ const (
 
 // New builds the menu model over api. It opens in the default namespace.
 func New(api client.API) Model {
-	m := Model{api: api, input: newInput("> "), pick: newPicker(), clipboard: clipboard.ReadAll}
+	m := Model{
+		api: api, input: newInput("> "), pick: newPicker(), clipboard: clipboard.ReadAll,
+		closed: make(chan struct{}),
+	}
 	if sub, ok := api.(client.Subscriber); ok {
 		m.events = sub.Events()
 	}
@@ -500,15 +505,37 @@ func (m Model) waitEvent() tea.Cmd {
 		return nil
 	}
 
-	ch := m.events
+	ch, closed := m.events, m.closed
 
 	return func() tea.Msg {
-		ev, ok := <-ch
-		if !ok {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				return nil
+			}
+
+			return eventMsg(ev)
+		case <-closed:
 			return nil
 		}
+	}
+}
 
-		return eventMsg(ev)
+// Close stops the menu waiting for change events, once its program has
+// returned. The events come on the API's one channel, which every menu tm opens
+// reads in turn, and Bubble Tea leaves a command running when its program
+// quits: without this, the wait of a menu that was left for a session would
+// take the next event from the menu opened after it, which would then miss the
+// change — a session that ended while attached, say.
+func (m Model) Close() {
+	if m.closed == nil {
+		return
+	}
+
+	select {
+	case <-m.closed:
+	default:
+		close(m.closed)
 	}
 }
 

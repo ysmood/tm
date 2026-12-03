@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"sync/atomic"
 
 	"github.com/ysmood/tm/pkg/proto"
 )
@@ -64,6 +65,9 @@ func (s *Server) forward(op string, a proto.Args) (res any, ok bool, err error) 
 		_, err = timed(func() (any, error) { return nil, c.RenameSession(a.NS, a.ID, a.Name) })
 	case proto.OpSessionsKill:
 		_, err = timed(func() (any, error) { return nil, c.KillSession(a.NS, a.ID) })
+		if err == nil {
+			s.dropRemoteSession(r, a.ID)
+		}
 	case proto.OpSessionsClear:
 		_, err = timed(func() (any, error) { return nil, c.ClearHistory(a.NS, a.ID) })
 	}
@@ -132,8 +136,12 @@ func (s *Server) attachRemote(c *proto.Conn, r *remote, att proto.Attach) {
 		return
 	}
 
+	// The remote server says Exit too when the worker lets go of a terminal that
+	// detached, so only an Exit with no Detach before it ended the session.
+	var detached atomic.Bool
+
 	go func() {
-		copyFrames(rc, c)
+		copyDetach(rc, c, &detached)
 		_ = rc.Close()
 	}()
 
@@ -143,11 +151,36 @@ func (s *Server) attachRemote(c *proto.Conn, r *remote, att proto.Attach) {
 			return
 		}
 
+		// Before the terminal hears of it, so the menu it goes back to no
+		// longer lists the session.
+		if mt == proto.MsgExit && !detached.Load() {
+			s.dropRemoteSession(r, att.ID)
+		}
+
 		if mt == proto.MsgBye && (string(payload) == proto.ByeStopping || string(payload) == proto.ByeRestarting) {
 			payload = []byte(proto.ByeRemoteStopped)
 		}
 
 		if c.Write(mt, payload) != nil {
+			return
+		}
+	}
+}
+
+// copyDetach copies a terminal's frames from src to dst, as copyFrames does,
+// setting detached once the terminal detaches.
+func copyDetach(dst, src *proto.Conn, detached *atomic.Bool) {
+	for {
+		mt, payload, err := src.Read()
+		if err != nil {
+			return
+		}
+
+		if mt == proto.MsgDetach {
+			detached.Store(true)
+		}
+
+		if dst.Write(mt, payload) != nil {
 			return
 		}
 	}

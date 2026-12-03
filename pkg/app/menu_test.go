@@ -126,6 +126,49 @@ func TestMenuDropsDeadSession(t *testing.T) {
 	tm.waitExit()
 }
 
+// A menu opened on leaving a session follows the server like the first one: a
+// session made meanwhile shows up in it. The menu left for the session must
+// stop waiting for change events, or it takes this one from the menu after it.
+func TestMenuFollowsChangesAfterSession(t *testing.T) {
+	e := setupTM(t)
+	e.spawn("aaa")
+
+	tm := e.start()
+	tm.enter("aaa")
+	tm.run("IN-SHELL")
+
+	tm.menu()
+	tm.detachToMenu()
+	tm.quiet()
+
+	e.spawn("bbb")
+
+	tm.mustMenu(func(menu string) bool { return strings.Contains(menu, "bbb") }, "list bbb")
+
+	tm.write(keyEsc)
+	tm.waitExit()
+}
+
+// menuOn is the menu last drawn on screen v, from its header down: the menus
+// and notices above it may name sessions it no longer lists.
+func menuOn(v *vt) string {
+	s := v.visible()
+	if i := strings.LastIndex(s, "namespace:"); i >= 0 {
+		return s[i:]
+	}
+
+	return ""
+}
+
+// mustMenu waits for the menu on screen to satisfy ok, failing the test with
+// the screen if it never does: it must what.
+func (tm *term) mustMenu(ok func(menu string) bool, what string) {
+	tm.Helper()
+
+	screen := tm.waitScreen(func(v *vt) bool { return ok(menuOn(v)) }).visible()
+	tm.Desc("the menu must %s: %s", what, screen).True(ok(menuOn(tm.screen())))
+}
+
 // A session's row shows where its shell is now, not where it started: where a cd
 // took it, and while a program runs in its foreground, where that program works.
 func TestSessionRowShowsLiveCwd(t *testing.T) {
