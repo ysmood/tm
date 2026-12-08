@@ -33,7 +33,7 @@ func rankItems(items []pickerItem, query string) []int {
 		// The main menu, the one list with commands, lists its sessions before
 		// them: sorting by group keeps them so.
 		slices.SortStableFunc(idx, func(a, b int) int {
-			return cmp.Or(byGroup(items[a], items[b]), byRecent(items[a], items[b]))
+			return cmp.Or(byPinned(items[a], items[b]), byGroup(items[a], items[b]), byRecent(items[a], items[b]))
 		})
 
 		return idx
@@ -59,6 +59,18 @@ func rankItems(items []pickerItem, query string) []int {
 	})
 
 	return append(lifted, rest...)
+}
+
+// byPinned orders a pinned item first (see pickerItem.pinned).
+func byPinned(a, b pickerItem) int {
+	switch {
+	case a.pinned == b.pinned:
+		return 0
+	case a.pinned:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // byGroup orders sessions before commands.

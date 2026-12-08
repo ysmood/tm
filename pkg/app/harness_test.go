@@ -101,6 +101,7 @@ const (
 	renameRow    = "/rename-session"      // ...with its full command list rendered
 	sessionHint  = "session:"             // the menu is framed inside a session
 	currentHint  = "current"              // a chooser row for the session tm is inside
+	dirPrompt    = "New session in:"      // the /new-session directory picker
 	namePrompt   = "New session name"     // the /new-session name prompt
 	renamePrompt = "Rename session:"      // the /rename-session name prompt
 	enteredMsg   = "[tm entered session"  // a relay attached from the top-level menu
@@ -672,6 +673,8 @@ func (tm *term) newSession() {
 	tm.Helper()
 	tm.must(menuRow)
 	tm.send("ns" + keyEnter) // fuzzy-filter to /new-session and select it
+	tm.must(dirPrompt)
+	tm.send(keyEnter) // accept the default directory -> the name prompt
 	tm.must(namePrompt)
 
 	mark := tm.mark()

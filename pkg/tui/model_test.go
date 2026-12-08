@@ -47,6 +47,8 @@ type fakeAPI struct {
 	// server, when set, stands in for the server requests, which it is passed
 	// the name of: "stop" or "restart".
 	server func(req string) error
+	// created, when set, is handed every session asked for.
+	created func(proto.CreateSession)
 }
 
 func newAPI(st *store.Store) fakeAPI { return fakeAPI{Core: server.NewCore(st, "")} }
@@ -86,7 +88,11 @@ func (fakeAPI) Connect(string) (proto.Namespace, error) {
 	return proto.Namespace{ID: nsFar, Name: nsFar, Remote: &proto.Remote{Host: devbox}}, nil
 }
 
-func (fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
+func (f fakeAPI) CreateSession(req proto.CreateSession) (proto.Session, error) {
+	if f.created != nil {
+		f.created(req)
+	}
+
 	return proto.Session{ID: "id", Namespace: req.NS}, nil
 }
 
@@ -270,7 +276,10 @@ func TestModelNewSessionAttachesImmediately(t *testing.T) {
 	g := got.T(t)
 	m := New(newAPI(newStore(g, t)))
 
-	m = send(m, keyEnterMsg) // empty store: cursor sits on /new-session -> name prompt
+	m = send(m, keyEnterMsg) // empty store: cursor sits on /new-session -> directory picker
+	g.Eq(m.pickFor, pickNewSessionDir)
+
+	m = send(m, keyEnterMsg) // the default directory -> name prompt
 	g.Eq(m.mode, modeInput)
 
 	next, cmd := m.Update(keyEnterMsg) // submit the default name
@@ -865,10 +874,10 @@ func TestModelCommandShortcuts(t *testing.T) {
 	g.True(detach.quit)
 	g.Eq(detach.Result().Action, ActionDetach)
 
-	// Ctrl-T opens the new-session name prompt.
+	// Ctrl-T opens /new-session, at its first step: where the session starts.
 	newSess := send(New(newAPI(newStore(g, t))), ctrlKey('t'))
-	g.Eq(newSess.mode, modeInput)
-	g.Eq(newSess.inputPurpose, inputNewSession)
+	g.Eq(newSess.mode, modePick)
+	g.Eq(newSess.pickFor, pickNewSessionDir)
 
 	// Ctrl-G opens the namespace picker in "use" mode.
 	useNs := send(New(newAPI(newStore(g, t))), ctrlKey('g'))
@@ -1301,4 +1310,40 @@ func TestModelHeaderRemoteNamespace(t *testing.T) {
 	}
 
 	g.Eq(ansi.Strip(m.headerTitle()), "namespace: ⇄ far (offline)")
+}
+
+// A query that starts with "/" — what every command does — lists only the
+// commands: the sessions leave the list, and "/" alone lists every command.
+func TestModelSlashListsCommands(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	g.E(st.SaveSession(store.Session{ID: "s", Name: "slash-session", Namespace: nsDefault}))
+
+	m := New(newAPI(st))
+	g.Has(rows(m), "slash-session")
+
+	slash := typeStr(m, "/")
+	g.False(slices.Contains(rows(slash), "slash-session"))
+	g.Eq(rows(slash)[0], "/new-session")
+	g.Gt(len(rows(slash)), 10)
+
+	// "s" alone still finds the session; after a "/" it doesn't.
+	g.Eq(rows(typeStr(New(newAPI(st)), "slash-s"))[0], "slash-session")
+	g.False(slices.Contains(rows(typeStr(New(newAPI(st)), "/s")), "slash-session"))
+}
+
+// A command's label is dimmed among the sessions, and drawn in a name's color
+// once a leading "/" lists only the commands; its description is dimmed
+// either way.
+func TestModelCommandLabelColor(t *testing.T) {
+	g := got.T(t)
+
+	m := send(New(newAPI(newStore(g, t))), tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := m.View().Content
+	g.Has(view, styles().cmd.Render("/rename-session"))
+	g.Has(view, styles().dim.Render("rename a session"))
+
+	view = typeStr(m, "/").View().Content
+	g.Has(view, styles().item.Render("/rename-session"))
+	g.Has(view, styles().dim.Render("rename a session"))
 }

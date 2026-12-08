@@ -20,9 +20,9 @@ import (
 	"unicode"
 
 	"charm.land/bubbles/v2/textarea"
-	"github.com/atotto/clipboard"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/attach"
 	"github.com/ysmood/tm/pkg/client"
@@ -244,6 +244,7 @@ const (
 	pickRenameNamespace
 	pickShare
 	pickService
+	pickNewSessionDir
 )
 
 type inputPurpose int
@@ -300,6 +301,18 @@ type Model struct {
 
 	pendingNS string // the namespace of the session awaiting a new name
 	pendingID string // session (or namespace) awaiting a new name
+	// newDir is the directory picked for the session being made, which its
+	// name prompt shows and the session starts in (see showNewSessionDir).
+	// nameSelected is set while the name it proposes is selected whole (see
+	// selectionKey). dirHistory is the directories the user goes to often, which
+	// the directory picker offers (see WithDirHistory).
+	newDir       string
+	nameSelected bool
+	dirHistory   func() []string
+	// tabbing is set while Tab steps through the directory picker's rows,
+	// which stay as they were when it started (see completeDir).
+	tabbing bool
+
 	// pendingName is that session's (or namespace's) label as the rename prompt
 	// opened, kept so the notice printed afterwards can name both sides of the
 	// change.
@@ -371,7 +384,7 @@ const (
 func New(api client.API) Model {
 	m := Model{
 		api: api, input: newInput("> "), pick: newPicker(), clipboard: clipboard.ReadAll,
-		closed: make(chan struct{}),
+		closed: make(chan struct{}), dirHistory: zoxideDirs,
 	}
 	if sub, ok := api.(client.Subscriber); ok {
 		m.events = sub.Events()
@@ -745,6 +758,29 @@ func (m *Model) showMenu() {
 	m.mode = modePick
 	m.pickFor = pickMenu
 	m.pick.setItems(m.menuItems())
+	m.pick.setNarrow(commandsOnly)
+}
+
+// commandsOnly narrows the main menu to its commands once the query starts
+// with "/", which every command does: the sessions leave the list, and "/"
+// alone lists all the commands, most recently used first. With nothing to
+// tell them apart from, the commands are drawn in a name's color rather than
+// dimmed.
+func commandsOnly(query string, all []pickerItem) (string, []pickerItem) {
+	if !strings.HasPrefix(query, "/") {
+		return query, all
+	}
+
+	cmds := slices.DeleteFunc(slices.Clone(all), func(it pickerItem) bool { return !it.isCmd })
+	for i := range cmds {
+		cmds[i].plain = true
+	}
+
+	if query == "/" {
+		query = ""
+	}
+
+	return query, cmds
 }
 
 // showSessions opens one of the session choosers — the pickers that ask which
@@ -930,6 +966,11 @@ func (m Model) onPaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 	case modePick:
 		m.pick.paste(text)
 	case modeInput:
+		if m.nameSelected {
+			m.nameSelected = false
+			m.input.SetValue("")
+		}
+
 		m.input.InsertString(text)
 	case modeService, modeUpgrade:
 	}
@@ -1095,10 +1136,12 @@ func (m Model) WithCurrentSession(ns, id, name string) Model {
 
 // Key names compared against tea.KeyMsg.String().
 const (
-	keyEsc   = "esc"
-	keyEnter = "enter"
-	keyCtrlD = "ctrl+d"
-	keyCtrlV = "ctrl+v"
+	keyEsc      = "esc"
+	keyEnter    = "enter"
+	keyCtrlD    = "ctrl+d"
+	keyCtrlV    = "ctrl+v"
+	keyTab      = "tab"
+	keyShiftTab = "shift+tab"
 )
 
 func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1117,6 +1160,23 @@ func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			return m.selectMenu(menuPayload{isCmd: true, cmdID: id})
 		}
+	}
+
+	// Tab and Shift-Tab in the directory picker complete a directory into the
+	// query, as zsh's menu completion does (see completeDir).
+	if m.pickFor == pickNewSessionDir {
+		switch msg.String() {
+		case keyTab:
+			m.completeDir(1)
+
+			return m, nil
+		case keyShiftTab:
+			m.completeDir(-1)
+
+			return m, nil
+		}
+
+		m.tabbing = false
 	}
 
 	action, cmd := m.pick.update(msg)
@@ -1175,6 +1235,8 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 		if a, ok := it.payload.(service.Action); ok {
 			return m.selectService(a)
 		}
+	case pickNewSessionDir:
+		return m.selectNewSessionDir(it.payload)
 	case pickRenameNamespace:
 		if p, ok := it.payload.(nsPayload); ok {
 			m.pendingID, m.pendingName = p.id, p.label
@@ -1199,7 +1261,8 @@ func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 		return m.clearHistory(p)
 	case pickHistory:
 		return m.viewHistory(p)
-	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace, pickShare, pickService:
+	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace, pickShare, pickService,
+		pickNewSessionDir:
 		// Not session choosers; selectPicked never routes them here.
 	}
 
@@ -1239,12 +1302,7 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 
 	switch p.cmdID {
 	case cmdNewSession:
-		name, err := m.api.ProposeName(m.targetNamespace(), m.origin.Cwd)
-		if err != nil {
-			m.status = err.Error()
-		}
-
-		m.enterInput(inputNewSession, "New session name:", name)
+		m.showNewSessionDir()
 	case cmdRenameSession:
 		// Each of these opens a chooser to pick the session to act on first (a
 		// rename then prompts for the name), or notes there is nothing to pick.
@@ -1452,25 +1510,42 @@ func (m *Model) enterInput(p inputPurpose, prompt, value string) {
 	m.input.Prompt = prompt + " "
 	m.input.SetValue(value)
 	m.input.CursorEnd()
+	m.nameSelected = false
 	_ = m.input.Focus()
+}
+
+// leaveInput backs out of the prompt: to the directory picker from a new
+// session's name, which was the step before, else to the main menu.
+func (m *Model) leaveInput() {
+	if m.inputPurpose == inputNewSession {
+		m.showNewSessionDir()
+
+		return
+	}
+
+	m.showMenu()
 }
 
 func (m Model) updateInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case keyEsc:
-		m.showMenu()
+		m.leaveInput()
 
 		return m, nil
 	case keyCtrlD:
-		// Ctrl-D (VEOF) backs out to the menu like esc, but only on an empty prompt;
-		// with text typed it does nothing.
+		// Ctrl-D (VEOF) backs out like esc, but only on an empty prompt; with text
+		// typed it does nothing.
 		if m.input.Value() == "" {
-			m.showMenu()
+			m.leaveInput()
 		}
 
 		return m, nil
 	case keyEnter:
 		return m.submitInput(strings.TrimSpace(m.input.Value()))
+	}
+
+	if m.nameSelected && m.selectionKey(msg) {
+		return m, nil
 	}
 
 	// Word motion and word deletes are handled here, punctuation-aware, instead
@@ -1500,7 +1575,7 @@ func (m Model) submitInput(val string) (tea.Model, tea.Cmd) {
 		// Bubble Tea is mid-update here, so it never repaints the menu in between.
 		sess, err := m.api.CreateSession(proto.CreateSession{
 			NS: m.targetNamespace(), Name: val,
-			Cwd: m.origin.Cwd, Env: m.origin.Env, Shell: m.origin.Shell,
+			Cwd: m.newDir, Env: m.origin.Env, Shell: m.origin.Shell,
 		})
 		if err != nil {
 			m.status = "failed to start session: " + err.Error()
@@ -1641,6 +1716,9 @@ func (m Model) View() tea.View {
 	switch m.mode {
 	case modeInput:
 		content = m.viewInput()
+		if m.inputPurpose == inputNewSession {
+			content = m.viewNewSessionName()
+		}
 	case modeService:
 		content = m.viewService()
 	case modeUpgrade:
@@ -1782,11 +1860,13 @@ func (m Model) viewHelp() string {
 	section("Keys", [][2]string{
 		{"↑/↓", "move the cursor (also Ctrl-P/N or Ctrl-K/J)"},
 		{"type", "fuzzy-filter the list"},
+		{"/", "as the first letter: list only the commands"},
 		{"enter", "select the highlighted row"},
 		{"esc", "resume the session, or leave tm from the main menu"},
 		{"Ctrl-C", "quit"},
 		{`Ctrl-\`, "open this menu from a session; detach back to the menu; at the top level: leave tm"},
-		{"Ctrl-T", "new session (from the main menu)"},
+		{"Ctrl-T", "new session (from the main menu): pick where it starts, then name it"},
+		{"tab", "picking where a new session starts: fill in the directory; again for the next one (Shift-Tab back)"},
 		{"Ctrl-G", "use namespace (from the main menu)"},
 		{"Ctrl-D", "like esc when the filter is empty (EOF)"},
 		{"Ctrl-V", "paste the clipboard; the terminal's own paste works too"},
@@ -1799,7 +1879,7 @@ func (m Model) viewHelp() string {
 
 	section("Commands", [][2]string{
 		{"<session>", switchHint},
-		{"/new-session", "create and start a new session"},
+		{"/new-session", "pick where a new session starts (a path browses), then name it and start it"},
 		{"/rename-session", "rename a session; it keeps running"},
 		{"/kill-session", "end a session's shell and delete it (the current one too)"},
 		{"/clear-history", "wipe a session's recorded scrollback (its log file) — e.g. leaked secrets"},

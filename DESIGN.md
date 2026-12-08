@@ -10,7 +10,8 @@ How tm works and why. For using it, see the [README](README.md).
 - One command with no arguments for daily use. `tm` opens an
   [interactive menu](https://github.com/charmbracelet/bubbletea) listing the sessions and commands,
   filtered with VS Code-like [fuzzy search](https://github.com/sahilm/fuzzy) — typing the letters
-  of a command in order finds it (`ds` finds `/detach-session`). Only `tm server`, `tm service`
+  of a command in order finds it (`ds` finds `/detach-session`), and a leading `/` lists only the
+  commands. Only `tm server`, `tm service`
   and `tm version` take arguments.
 - Use a machine's shells from another machine as if they were local, with no SSH server, port
   forwarding or account to set up.
@@ -181,9 +182,21 @@ what the system has:
 
 ## Sessions
 
-- A new session gets a generated name based on the working directory, the git repo, or the current
-  time, which you can edit before entering it. Renaming only changes the label, the session keeps
-  running.
+- A new session is made in two steps. First, where it starts: a picker of directories with the one
+  you are in on top — the directory of the session the menu is open over, as tmux's
+  `new-window -c "#{pane_current_path}"`, else where tm was started — then the sessions'
+  directories, those new sessions started in lately (kept in `recent`) and zoxide's, when it is
+  installed. Typed letters fuzzy-match the listed directories' whole paths, so `crust` finds
+  `~/repos/crustdata/carbon-infra`. Typing a path (`/` or `~` first) browses the file system
+  instead, its last element fuzzy-matched against the names in the folder before it:
+  `~/repos/crustdata/inf` finds `carbon-infra`. `Tab` completes as zsh's menu completion
+  does: it fills in the highlighted directory, the next press the next one, round and round
+  (`Shift-Tab` steps back), and typing on from the `/` it leaves lists what is inside; a lone match
+  is entered at once. A session in a namespace on another machine is offered only
+  that machine's sessions' directories, and a typed absolute path as it is.
+- Then its name, generated from that directory, the git repo, or the current time, and selected
+  whole: `Enter` takes it, typing replaces it, and the arrow keys keep it to edit. `Esc` goes back
+  to the directory. Renaming only changes the label, the session keeps running.
 - A session's row in the menu shows where it is working now, as tmux's pane path does: the
   directory of the program in its foreground (the shell at its prompt), read from the OS each time
   the list is drawn. Where that can't be read (Windows), it shows where the session started.

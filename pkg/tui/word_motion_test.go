@@ -16,7 +16,7 @@ func TestInputWordMotion(t *testing.T) {
 	g := got.T(t)
 
 	m := New(newAPI(newStore(g, t)))
-	m = send(m, ctrlKey('t')) // new-session prompt, prefilled "default-name"
+	m = send(send(m, ctrlKey('t')), keyEnterMsg) // new-session prompt, prefilled "default-name"
 	g.Eq(m.input.Value(), "default-name")
 	g.Eq(m.input.Column(), 12) // cursor starts at the end
 
@@ -75,7 +75,8 @@ func TestInputWordDelete(t *testing.T) {
 	g := got.T(t)
 
 	m := New(newAPI(newStore(g, t)))
-	m = send(m, ctrlKey('t')) // new-session prompt, prefilled "default-name"
+	m = send(send(m, ctrlKey('t')), keyEnterMsg) // new-session prompt, prefilled "default-name"
+	m = send(m, tea.KeyPressMsg{Code: tea.KeyEnd})  // keep the proposed name, cursor at its end
 
 	// Backward: "name" first, then the dash and "default".
 	m = send(m, tea.KeyPressMsg{Code: tea.KeyBackspace, Mod: tea.ModAlt})

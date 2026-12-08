@@ -118,7 +118,8 @@ func TestModelRemembersUses(t *testing.T) {
 
 	use := func(key string) { used = append(used, key) }
 
-	m := New(newAPI(st)).WithRecent(nil, use)
+	dir := t.TempDir()
+	m := New(newAPI(st)).WithOrigin(Origin{Cwd: dir}).WithDirHistory(nil).WithRecent(nil, use)
 
 	m = typeStr(m, "rename-s")
 	m = send(m, keyEnterMsg)
@@ -129,13 +130,13 @@ func TestModelRemembersUses(t *testing.T) {
 	m = send(m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	g.Eq(rows(m)[1], cmdRenameLabel)
 
-	// Ctrl-T opens /new-session without counting it; the session it makes
-	// counts once attached.
-	send(send(m, ctrlKey('t')), keyEnterMsg)
-	g.Eq(used, []string{"command:" + cmdRenameLabel, sessionKey("id")})
+	// Ctrl-T opens /new-session without counting it; the directory picked
+	// counts, and the session it makes once attached.
+	send(send(send(m, ctrlKey('t')), keyEnterMsg), keyEnterMsg)
+	g.Eq(used, []string{"command:" + cmdRenameLabel, dirKey(dir), sessionKey("id")})
 
 	send(typeStr(New(newAPI(st)).WithRecent(nil, use), "/exit"), keyEnterMsg)
-	g.Eq(used, []string{"command:" + cmdRenameLabel, sessionKey("id")})
+	g.Eq(used, []string{"command:" + cmdRenameLabel, dirKey(dir), sessionKey("id")})
 }
 
 // The menus a command opens order their rows the same way: the session

@@ -333,6 +333,17 @@ func TestRecent(t *testing.T) {
 	g.Eq(list[49], "10")
 }
 
+// A key may hold spaces, as a directory's path can; one with a line break is
+// not remembered.
+func TestRecentSpaces(t *testing.T) {
+	g, st := setup(t)
+
+	g.E(st.UseRecent("dir:/My Documents/a b"))
+	g.E(st.UseRecent("dir:/x\ny"))
+	g.E(st.UseRecent("a"))
+	g.Eq(st.Recent(), []string{"a", "dir:/My Documents/a b"})
+}
+
 func TestPrune(t *testing.T) {
 	g, st := setup(t)
 	g.E(st.SaveSession(sess("live", "live", nsDef, 1)))

@@ -52,6 +52,8 @@ func TestNewSessionShowsInitialPrompt(t *testing.T) {
 	tm := e.start()
 	tm.must(menuRow)
 	tm.send("ns" + keyEnter) // fuzzy-filter to /new-session and select it
+	tm.must(dirPrompt)
+	tm.send(keyEnter) // accept the default directory -> the name prompt
 	tm.must(namePrompt)
 
 	mark := tm.mark()

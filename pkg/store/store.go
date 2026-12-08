@@ -454,12 +454,25 @@ const maxRecent = 50
 func (s *Store) Recent() []string {
 	data, _ := os.ReadFile(s.paths.RecentFile())
 
-	return strings.Fields(string(data))
+	var list []string
+
+	for line := range strings.Lines(string(data)) {
+		if key := strings.TrimRight(line, "\r\n"); key != "" {
+			list = append(list, key)
+		}
+	}
+
+	return list
 }
 
-// UseRecent puts key, which has no spaces, first in Recent, keeping the newest
-// maxRecent.
+// UseRecent puts key first in Recent, keeping the newest maxRecent. Keys are
+// stored a line each, so one may hold spaces — a directory's path — but not a
+// line break: such a key is not remembered.
 func (s *Store) UseRecent(key string) error {
+	if key == "" || strings.ContainsAny(key, "\r\n") {
+		return nil
+	}
+
 	list := slices.DeleteFunc(s.Recent(), func(k string) bool { return k == key })
 	list = append([]string{key}, list...)
 	list = list[:min(len(list), maxRecent)]

@@ -44,6 +44,12 @@ type pickerItem struct {
 	key     string
 	recent  int
 	payload any
+	// plain draws a command's label in a name's color rather than dimmed: the
+	// main menu's commands once the query starts with "/" (see commandsOnly).
+	plain bool
+	// pinned keeps the row on top of the list while nothing is typed, ahead of
+	// what was used recently: the directory picker's default.
+	pinned bool
 }
 
 func (it pickerItem) matchText() string {
@@ -106,13 +112,14 @@ func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Ite
 
 	// The selected row gets the cursor glyph and the selection color; other rows
 	// are indented two cells (matching the glyph plus its trailing space) so labels
-	// stay aligned, with command rows in the command color.
+	// stay aligned, with command rows dimmed into the command color — unless
+	// they are all the list shows (see pickerItem.plain).
 	var row string
 	if selected {
 		row = th.sel.Render(cursorGlyph + " " + a.label)
 	} else {
 		style := th.item
-		if a.isCmd {
+		if a.isCmd && !a.plain {
 			style = th.cmd
 		}
 
@@ -198,6 +205,14 @@ type picker struct {
 	// recent is the keys of the rows used lately, most recent first, which
 	// lead every list (see pickerItem.key).
 	recent []string
+	// source, when set, may take the list over for a query: when it reports
+	// true, the rows it returns — from all, the picker's rows, or its own — are
+	// listed, as they are, instead of the ranked matches. It backs the
+	// directory picker's matching and its browsing of a typed path.
+	source func(query string, all []pickerItem) ([]pickerItem, bool)
+	// narrow, when set, picks which rows a query ranks, and what it ranks them
+	// by. It backs the main menu's "/", which lists only the commands.
+	narrow func(query string, all []pickerItem) (string, []pickerItem)
 }
 
 func newPicker() picker {
@@ -225,7 +240,31 @@ func newPicker() picker {
 func (p *picker) setItems(items []pickerItem) {
 	p.all = p.withRecency(items)
 	p.extra = nil
+	p.source = nil
+	p.narrow = nil
+	p.input.Prompt = "> "
 	p.input.SetValue("")
+	p.refilter()
+}
+
+// setSource installs a hook that may take the list over for a query (see
+// picker.source). Call it after setItems.
+func (p *picker) setSource(fn func(query string, all []pickerItem) ([]pickerItem, bool)) {
+	p.source = fn
+	p.refilter()
+}
+
+// setNarrow installs a hook that picks which rows a query ranks (see
+// picker.narrow). Call it after setItems.
+func (p *picker) setNarrow(fn func(query string, all []pickerItem) (string, []pickerItem)) {
+	p.narrow = fn
+	p.refilter()
+}
+
+// setQuery replaces the query, with the cursor at its end, and refilters.
+func (p *picker) setQuery(q string) {
+	p.input.SetValue(q)
+	p.input.CursorEnd()
 	p.refilter()
 }
 
@@ -279,11 +318,32 @@ func (p *picker) applySize() {
 // refilter recomputes the visible rows from the current query.
 func (p *picker) refilter() {
 	query := p.input.Value()
-	order := rankItems(p.all, query)
+
+	if p.source != nil {
+		if rows, ok := p.source(query, p.all); ok {
+			items := make([]list.Item, 0, len(rows))
+			for _, it := range rows {
+				items = append(items, listAdapter{it})
+			}
+
+			p.list.SetItems(items)
+			p.list.Select(0)
+			p.applySize()
+
+			return
+		}
+	}
+
+	all, rankBy := p.all, query
+	if p.narrow != nil {
+		rankBy, all = p.narrow(query, all)
+	}
+
+	order := rankItems(all, rankBy)
 	items := make([]list.Item, 0, len(order)+1)
 
 	for _, idx := range order {
-		it := p.all[idx]
+		it := all[idx]
 		if it.hintFn != nil {
 			it.hint = it.hintFn(query)
 		}
