@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/pty"
 	"github.com/ysmood/tm/pkg/store"
+	"github.com/ysmood/tm/pkg/upgrade"
 )
 
 const (
@@ -548,19 +550,42 @@ func (w *Worker) shutdown() {
 	})
 }
 
+// replacedEnv names the variables sessionEnv sets itself, so what the worker
+// inherited doesn't come along: tm's own (see config.EnvSession), the terminal
+// program, and the tmux tm may have been started in.
+//
+// Like tmux, which sets TERM_PROGRAM=tmux in its panes, a session reports
+// TERM_PROGRAM=tm: what runs in it talks to tm's screen, not to the terminal
+// tm was started in. That is also what keeps macOS's /etc/zshrc and
+// /etc/bashrc from loading Terminal.app's script (/etc/zshrc_$TERM_PROGRAM),
+// which would save and restore that tab's state from every session started
+// in it, overwriting each other's. Unlike tmux, tm has no TMUX of its own to
+// put in place of an outer one's, so that is dropped: tmux run in a session
+// is not nested in it.
+var replacedEnv = []string{
+	config.EnvSession, config.EnvNamespace,
+	"TERM_PROGRAM", "TERM_PROGRAM_VERSION",
+	"TMUX", "TMUX_PANE",
+}
+
+// termProgramVersion is TERM_PROGRAM_VERSION in a session: tm's version
+// without the "v", as tmux puts its own.
+var termProgramVersion = strings.TrimPrefix(upgrade.Describe(), "v")
+
 // sessionEnv returns the environment for the session's shell: the worker's
-// environment with TERM ensured, config.EnvSession set to the session id and
-// config.EnvNamespace set to the session's namespace, so a tm launched inside the
-// session knows which session and namespace it is in. Any EnvSession/EnvNamespace
-// inherited from an outer session is dropped and replaced, so a nested session
-// reports its own identity and namespace rather than a stale inherited one.
+// environment with TERM ensured, TERM_PROGRAM set to tm (see replacedEnv),
+// config.EnvSession set to the session id and config.EnvNamespace set to the
+// session's namespace, so a tm launched inside the session knows which session
+// and namespace it is in. Any of those inherited from an outer session is
+// dropped and replaced, so a nested session reports its own identity and
+// namespace rather than a stale inherited one.
 func sessionEnv(sess store.Session) []string {
-	out := make([]string, 0, len(os.Environ())+3)
+	out := make([]string, 0, len(os.Environ())+5)
 	hasTerm := false
 
 	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, config.EnvSession+"=") || strings.HasPrefix(e, config.EnvNamespace+"=") {
-			continue // replaced below so nesting reports the innermost session
+		if name, _, _ := strings.Cut(e, "="); slices.Contains(replacedEnv, name) {
+			continue // replaced below, so nesting reports the innermost session
 		}
 
 		if strings.HasPrefix(e, "TERM=") {
@@ -573,6 +598,8 @@ func sessionEnv(sess store.Session) []string {
 	if !hasTerm {
 		out = append(out, "TERM=xterm-256color")
 	}
+
+	out = append(out, "TERM_PROGRAM=tm", "TERM_PROGRAM_VERSION="+termProgramVersion)
 
 	out = append(out, config.EnvSession+"="+sess.ID)
 	if sess.Namespace != "" {

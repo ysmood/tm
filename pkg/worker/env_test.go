@@ -2,6 +2,7 @@ package worker
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ysmood/got"
@@ -40,4 +41,35 @@ func TestSessionEnvNoNamespace(t *testing.T) {
 		g.True(e != config.EnvNamespace+"=")
 		g.True(e != config.EnvNamespace+"=outer-ns")
 	}
+}
+
+// Like tmux's panes, a session reports TERM_PROGRAM=tm, in place of the
+// terminal tm was started in — which keeps macOS's shell startup from loading
+// Terminal.app's session save and restore — and doesn't inherit the TMUX of a
+// tmux tm was started in. What names the window passes through, as in tmux.
+func TestSessionEnvTermProgram(t *testing.T) {
+	g := got.T(t)
+
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	t.Setenv("TERM_PROGRAM_VERSION", "455")
+	t.Setenv("TMUX", "/tmp/tmux-501/default,1,0")
+	t.Setenv("TMUX_PANE", "%1")
+	t.Setenv("TERM_SESSION_ID", "w0t0p0:tab")
+
+	env := sessionEnv(store.Session{ID: "id"})
+
+	names := map[string]int{}
+
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		names[name]++
+	}
+
+	g.True(slices.Contains(env, "TERM_PROGRAM=tm"))
+	g.True(slices.Contains(env, "TERM_PROGRAM_VERSION="+termProgramVersion))
+	g.Eq(names["TERM_PROGRAM"], 1)
+	g.Eq(names["TERM_PROGRAM_VERSION"], 1)
+	g.Eq(names["TMUX"], 0)
+	g.Eq(names["TMUX_PANE"], 0)
+	g.True(slices.Contains(env, "TERM_SESSION_ID=w0t0p0:tab"))
 }

@@ -204,6 +204,12 @@ what the system has:
   name typed for a new session, or the sessions a dropped namespace moved in — each is shown with
   the start of its id, e.g. `api (3f2a)`, in the menu, `/status` and the notices; typing that picks
   it.
+- A session's shell starts with the environment of the tm that made it, with `TERM_PROGRAM=tm`
+  and tm's `TERM_PROGRAM_VERSION`, as tmux's panes get `TERM_PROGRAM=tmux`: what runs in it talks
+  to tm's screen, not the terminal tm was started in. That also keeps macOS's shells from loading
+  Terminal.app's `/etc/zshrc_Apple_Terminal`, which would save and restore the tab's state from
+  every session started in it, overwriting each other's. The `TMUX` of a tmux tm was started in is
+  dropped, so tmux run in a session isn't nested in it.
 - Exiting the shell (`exit`, `Ctrl-D`) ends the session for good and returns you to the menu rather
   than out of tm. `/detach-session` leaves it running.
 - `/kill-session` terminates the shell and removes the session, scrollback and all. The session you
