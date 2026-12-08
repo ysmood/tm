@@ -16,6 +16,7 @@ import (
 
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/lock"
+	"github.com/ysmood/tm/pkg/proc"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/pty"
 	"github.com/ysmood/tm/pkg/store"
@@ -117,7 +118,7 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 
 	shell := sess.Shell
 	if shell == "" {
-		shell = defaultShell()
+		shell = proc.LoginShell()
 	}
 
 	tp, err := pty.Start(shell, nil, sessionEnv(sess), sess.Cwd, defaultCols, defaultRows)

@@ -1,11 +1,11 @@
 //go:build windows
 
-package app
+package proc
 
 import "os"
 
-// shellPath returns the user's command shell, falling back to cmd.exe.
-func shellPath() string {
+// LoginShell is the user's command shell: %COMSPEC%, else cmd.exe.
+func LoginShell() string {
 	if s := os.Getenv("COMSPEC"); s != "" {
 		return s
 	}

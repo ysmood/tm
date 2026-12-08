@@ -12,6 +12,7 @@ import (
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/launch"
+	"github.com/ysmood/tm/pkg/proc"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
 	"github.com/ysmood/tm/pkg/tui"
@@ -42,7 +43,7 @@ func Run() error {
 func origin() tui.Origin {
 	cwd, _ := os.Getwd()
 
-	return tui.Origin{Cwd: cwd, Env: os.Environ(), Shell: shellPath()}
+	return tui.Origin{Cwd: cwd, Env: os.Environ(), Shell: proc.LoginShell()}
 }
 
 // pickTarget maps a menu result to the session the relay should (re)attach, or
