@@ -35,8 +35,8 @@ server crash nor an upgrade kills your shells:
 - `tm server` runs the server in the foreground, and `tm server --detach` starts it in the
   background, unless it is running, and returns once it answers.
 
-A reboot ends every session. The server comes back with the next `tm`, or at login with
-[a service](#starting-at-login).
+A reboot ends every session's shell, but not the session: the server comes back with the next
+`tm`, or at login with [a service](#starting-at-login), and [restarts](#restarting-sessions) them.
 
 ### Who starts the server
 
@@ -64,8 +64,25 @@ So `tm` starts the server the way a service manager starts services, in a group 
   Windows — or it refuses, `tm` starts the server itself, as a detached process, and says why in
   `~/.tm/server.log`. `TM_DIRECT_SERVER=1` has it always do so.
 
-A session whose worker died (a crash, `kill -9`, a reboot) is removed as soon as the server
-notices. tm knows it is dead because its `worker.lock` is no longer locked — the OS drops the lock
+### Restarting sessions
+
+A session ends when its shell exits or it is killed (`/kill-session`), and its worker then removes
+it. A session whose worker died without ending it (a reboot, a crash, `kill -9`) is restarted as
+soon as the server notices — when it starts, or when the worker's connection to it drops:
+
+- A new shell starts in the directory the old one last worked in (or the program in its
+  foreground, as the session lists show), else where the session started, else the home directory.
+  It gets the server's environment, as a session created from another machine does: the one the
+  session was created with isn't kept.
+- Its history carries on in the same `std.log`, with what its screen last showed and a dim
+  `[tm restarted this session]` line added. The worker saves the directory (`cwd`) and the screen
+  (`screen.log`) in the session's directory every 2 seconds, when they changed, so what happened
+  in the last moments before the machine went down can be lost. Programs that ran in the shell
+  aren't brought back.
+- A session whose worker dies again within a minute of a restart, or that fails to start, is
+  removed instead, so one that can't stay up isn't restarted for ever.
+
+tm knows a worker is dead because its `worker.lock` is no longer locked — the OS drops the lock
 however the process ends — so this holds even when the old process id has since been reused by an
 unrelated process.
 
@@ -215,9 +232,9 @@ line it is. Hyperlinks (OSC 8) are kept with their text.
   its output: scrollable, searchable, colors kept. The session and your screen are not disturbed.
 - A log is capped at 500 MiB, so a session that prints forever can't fill the disk: past that, its
   oldest lines are dropped, keeping the newest 250 MiB.
-- `/clear-history` truncates the log and blanks tm's copy of the screen, so nothing of the session's
-  past is left on disk or in memory — for when a secret was echoed to the terminal. The session
-  keeps running. Re-attaching before it has printed anything new shows a dim
+- `/clear-history` truncates the log, blanks tm's copy of the screen and deletes its saved copy, so
+  nothing of the session's past is left on disk or in memory — for when a secret was echoed to the
+  terminal. The session keeps running. Re-attaching before it has printed anything new shows a dim
   `[tm history cleared here - might need to press enter for a prompt]` line instead of a blank
   screen, since the shell prints its prompt only when asked.
 

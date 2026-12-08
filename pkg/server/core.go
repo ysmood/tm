@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"strconv"
 	"sync"
 	"time"
 	"uuid"
 
+	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/naming"
 	"github.com/ysmood/tm/pkg/proc"
@@ -26,6 +28,10 @@ type Core struct {
 	// exe is tm's own binary, which a session's worker runs (see Spawn).
 	exe  string
 	host func() string
+	// reapMu keeps reaps to one at a time (see Reap).
+	reapMu sync.Mutex
+	// onRestart, when set, is told the id of each session Reap restarted.
+	onRestart func(id string)
 }
 
 // NewCore builds a Core over st, starting session workers from exe.
@@ -314,6 +320,10 @@ func (c *Core) clearUnreachable(id string) error {
 		return err
 	}
 
+	if err := os.Remove(c.st.Paths().ScreenFile(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
 	return nil
 }
 
@@ -343,27 +353,133 @@ func (c *Core) sessionLive(s store.Session) bool {
 	return processAlive(s.PID)
 }
 
-// Reap drops sessions whose worker is no longer running and reports how many it
-// removed. A session whose worker was killed (or whose socket vanished, e.g.
-// after a reboot) lingers in the store with a stale PID, so attaching bounces
-// straight back to the menu — and without reaping it the user can reselect it
-// and bounce forever.
+// Reap restarts the sessions whose worker died without ending them — the
+// machine restarted, or the worker was killed — and removes those it can't
+// restart, reporting how many it removed. A session ends only when its shell
+// exits or it is killed, and its worker then removes it itself, so a session
+// still recorded with its worker gone was cut short: it restarts with its
+// history, in the directory its shell last worked in (see restart).
+//
+// Its record must not linger with a stale PID either way: attaching would bounce
+// straight back to the menu, and the user could reselect it and bounce forever.
 func (c *Core) Reap() (int, error) {
-	before, err := c.st.ListSessions()
+	// One at a time: two reaps restarting the same session would each start a
+	// worker for it, and the one that lost the race would remove it.
+	c.reapMu.Lock()
+	defer c.reapMu.Unlock()
+
+	sessions, err := c.st.ListSessions()
 	if err != nil {
 		return 0, err
 	}
 
-	if err := c.st.Prune(c.sessionLive); err != nil {
-		return 0, err
+	removed := 0
+
+	for _, sess := range sessions {
+		if c.sessionLive(sess) {
+			continue
+		}
+
+		err := c.restart(sess)
+		if err == nil {
+			log.Printf("restarted session %s", sess.ID)
+
+			if c.onRestart != nil {
+				c.onRestart(sess.ID)
+			}
+
+			continue
+		}
+
+		log.Printf("remove session %s: can't restart it: %v", sess.ID, err)
+
+		if err := c.st.DeleteSession(sess.ID); err != nil {
+			return removed, err
+		}
+
+		removed++
 	}
 
-	after, err := c.st.ListSessions()
+	return removed, nil
+}
+
+// restartWindow is how long after a restart a session's worker must stay up for
+// the session to be restarted again, so a session whose worker can't stay up
+// is removed rather than restarted for ever.
+const restartWindow = time.Minute
+
+// restartedHint is the line a restart adds to a session's history, where its
+// old shell's output ends and the new one's starts; dim, like the other notes tm
+// puts in a session.
+const restartedHint = "\x1b[38;5;245m[tm restarted this session]\x1b[0m\n"
+
+// restart starts a new worker, and so a new shell, for dead session sess: in the
+// directory its shell last worked in when that is still there, else where it
+// started, else the home directory; with the environment of the server, as a
+// session created from another machine has, since the one it was created with
+// isn't kept. Its history carries on in the same log, with what its screen last
+// showed and a note added.
+func (c *Core) restart(sess store.Session) error {
+	if !sess.RestartedAt.IsZero() && time.Since(sess.RestartedAt) < restartWindow {
+		return errors.New("its worker ended again within " + restartWindow.String() + " of a restart")
+	}
+
+	p := c.st.Paths()
+
+	sess.Cwd = restartDir(p, sess)
+	sess.PID, sess.ShellPID = 0, 0 // spawning: counts as live until the worker records itself
+	sess.RestartedAt = time.Now()
+	sess.Incompatible = false
+
+	if err := keepLastScreen(p, sess.ID); err != nil {
+		return err
+	}
+
+	if err := c.st.SaveSession(sess); err != nil {
+		return err
+	}
+
+	return Spawn(c.exe, p, sess, nil)
+}
+
+// restartDir is where a restarted session's shell starts (see restart).
+func restartDir(p config.Paths, sess store.Session) string {
+	if b, err := os.ReadFile(p.CwdFile(sess.ID)); err == nil && dirExists(string(b)) {
+		return string(b)
+	}
+
+	if dirExists(sess.Cwd) {
+		return sess.Cwd
+	}
+
+	home, _ := os.UserHomeDir()
+
+	return home
+}
+
+// keepLastScreen moves what a dead session's screen last showed (see
+// config.Paths.ScreenFile) to the end of its log, followed by restartedHint:
+// the new worker's screen starts blank, and the log is where history lives.
+func keepLastScreen(p config.Paths, id string) error {
+	f, err := os.OpenFile(p.LogFile(id), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return 0, err
+		return err
 	}
 
-	return len(before) - len(after), nil
+	screen, _ := os.ReadFile(p.ScreenFile(id))
+
+	_, err = f.Write(append(screen, restartedHint...))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+
+	if err != nil {
+		return err
+	}
+
+	_ = os.Remove(p.ScreenFile(id))
+
+	return nil
 }
 
 // Status snapshots tm as a whole and the sessions of namespace ns, as the store

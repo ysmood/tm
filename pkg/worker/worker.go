@@ -78,6 +78,8 @@ type Worker struct {
 	// (see nudgeRepaint), and the nudge can tell whether a real resize landed
 	// mid-nudge and should win.
 	cols, rows int
+	// keepMu orders saving the screen against clearing it (see keep).
+	keepMu sync.Mutex
 
 	done chan struct{}
 	once sync.Once
@@ -149,6 +151,7 @@ func Start(p config.Paths, sess store.Session) (*Worker, error) {
 	}
 	go w.acceptLoop()
 	go w.ptyLoop()
+	go w.keep()
 
 	return w, nil
 }
@@ -307,7 +310,7 @@ func (w *Worker) serveRequest(c *proto.Conn, mt proto.MsgType, payload []byte) {
 		// Wipe the session's recorded history — its log file — without attaching,
 		// so a later attach replays none of it. The session and any attached client
 		// run on undisturbed.
-		_ = w.sb.Clear()
+		w.clearHistory()
 
 		w.mu.Lock()
 		w.cleared = true

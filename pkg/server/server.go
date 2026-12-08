@@ -135,7 +135,7 @@ func holdLock(p config.Paths) (*os.File, error) {
 
 // New builds a server over core. Serve starts it.
 func New(core *Core) *Server {
-	return &Server{
+	s := &Server{
 		core:         core,
 		paths:        core.st.Paths(),
 		started:      time.Now(),
@@ -149,6 +149,15 @@ func New(core *Core) *Server {
 		terms:        map[string]*terms{},
 		stopped:      make(chan struct{}),
 	}
+
+	// A restarted session's new worker is watched like any other.
+	core.onRestart = func(id string) {
+		if err := s.connectWorker(id); err != nil {
+			log.Printf("connect restarted session %s: %v", id, err)
+		}
+	}
+
+	return s
 }
 
 // Serve accepts streams on ln until the server is stopped.
@@ -331,7 +340,7 @@ func (s *Server) byeAndDrain(conns []*proto.Conn, reason string) {
 
 // takeOver adopts the workers already running — started by a server that has
 // since died or been stopped — opening a control connection to each, and
-// removes the sessions whose worker is dead.
+// restarts the sessions whose worker is dead (see Core.Reap).
 func (s *Server) takeOver() {
 	n, err := s.core.Reap()
 	if err != nil {
@@ -348,6 +357,14 @@ func (s *Server) takeOver() {
 	}
 
 	for _, sess := range sessions {
+		s.mu.Lock()
+		_, connected := s.workers[sess.ID] // restarted by the reap above
+		s.mu.Unlock()
+
+		if connected {
+			continue
+		}
+
 		if err := s.connectWorker(sess.ID); err != nil {
 			log.Printf("take over session %s: %v", sess.ID, err)
 		}
@@ -393,7 +410,7 @@ func (s *Server) connectWorker(id string) error {
 
 // watchWorker waits for a worker's control connection to end. The worker sends
 // Exit when its shell ends; without one, the worker died, and the session it
-// leaves behind is removed. Either way every subscriber is told.
+// leaves behind is restarted (see Core.Reap). Either way every subscriber is told.
 func (s *Server) watchWorker(id string, c *proto.Conn) {
 	exited := false
 

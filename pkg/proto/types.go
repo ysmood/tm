@@ -24,6 +24,9 @@ type Session struct {
 	// foreground — is working now, when that can be read (see proc.ForegroundCwd).
 	Cwd       string    `json:"cwd"`
 	CreatedAt time.Time `json:"createdAt"`
+	// RestartedAt is when the server last restarted the session after its worker
+	// died without ending it (see server.Core.Reap); zero if it never has.
+	RestartedAt time.Time `json:"restartedAt,omitzero"`
 	// Incompatible marks a session whose worker speaks another worker protocol:
 	// an older tm started it, so it can only be killed.
 	Incompatible bool `json:"incompatible,omitempty"`

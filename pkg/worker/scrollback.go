@@ -41,6 +41,8 @@ type scrollback struct {
 	size  int64 // the log file's length, tracked so Write needn't stat per chunk
 	limit int64 // the size past which the log is trimmed (maxLogBytes)
 	scr   *screen
+	// changed records that the screen may differ from its last Changed snapshot.
+	changed bool
 }
 
 // newScrollback opens (creating it if needed) the log file the session appends
@@ -70,6 +72,7 @@ func (s *scrollback) Write(p []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.changed = true
 	s.record(s.scr.write(p))
 }
 
@@ -78,6 +81,7 @@ func (s *scrollback) Resize(cols, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.changed = true
 	s.record(s.scr.resize(cols, rows))
 }
 
@@ -201,6 +205,21 @@ func (s *scrollback) Snapshot() []byte {
 	return s.scr.snapshot()
 }
 
+// Changed is Snapshot, and true, when the screen may have changed since the
+// last call; nil and false when it can't have.
+func (s *scrollback) Changed() ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.changed {
+		return nil, false
+	}
+
+	s.changed = false
+
+	return s.scr.snapshot(), true
+}
+
 // Blank reports whether the main screen shows no text at all.
 func (s *scrollback) Blank() bool {
 	s.mu.Lock()
@@ -227,6 +246,7 @@ func (s *scrollback) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.changed = true
 	s.scr.clearContent()
 
 	if s.log == nil {

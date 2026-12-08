@@ -116,6 +116,20 @@ func (p Paths) LogFile(id string) string {
 	return filepath.Join(p.SessionDir(id), "std.log")
 }
 
+// CwdFile holds the directory a session's shell last worked in, as its worker
+// last saw it, so a session whose worker died without ending it — a reboot, a
+// crash — restarts there (see server.Core.Reap).
+func (p Paths) CwdFile(id string) string {
+	return filepath.Join(p.SessionDir(id), "cwd")
+}
+
+// ScreenFile holds what a session's screen last showed, as history text, as its
+// worker last saved it: the part of the session's history not yet in its log,
+// which a restarted session adds to the log rather than lose.
+func (p Paths) ScreenFile(id string) string {
+	return filepath.Join(p.SessionDir(id), "screen.log")
+}
+
 // SockFile is the unix socket path for a session id (unix only).
 func (p Paths) SockFile(id string) string {
 	return filepath.Join(p.sock(), id+".sock")

@@ -100,12 +100,13 @@ func TestMenuReattachCycle(t *testing.T) {
 	}
 }
 
-// TestMenuDropsDeadSession: a session whose worker dies without a clean shutdown
-// (SIGKILL here) drops out of an open menu on its own. The server sees the
-// worker's control connection close without an Exit, removes the session, and
-// tells every subscribed menu, which refetches — so the dead session can't be
-// picked and bounce back to the menu.
-func TestMenuDropsDeadSession(t *testing.T) {
+// TestMenuRestartsDeadSession: a session whose worker dies without ending it
+// (SIGKILL here) is restarted, and stays in an open menu. The server sees the
+// worker's control connection close without an Exit and starts a new worker. A
+// worker that dies again right after a restart can't stay up, so that session is
+// removed instead — and drops out of the menu, so it can't be picked and bounce
+// back to it.
+func TestMenuRestartsDeadSession(t *testing.T) {
 	e := setupTM(t)
 	pid := e.spawn("victim")
 
@@ -115,11 +116,22 @@ func TestMenuDropsDeadSession(t *testing.T) {
 	e.E(syscall.Kill(pid, syscall.SIGKILL))
 	e.True(pidGone(pid))
 
+	var restarted int
+
+	e.True(gone(func() bool {
+		s, err := e.st.GetSession("victim")
+		restarted = s.PID
+
+		return err == nil && s.PID > 0 && s.PID != pid && alive(s.PID)
+	}))
+	e.Has(tm.screen().visible(), "victim")
+
+	e.E(syscall.Kill(restarted, syscall.SIGKILL))
+
 	screen := tm.waitScreen(func(v *vt) bool { return !strings.Contains(v.visible(), "victim") })
 	e.Desc("the dead session is still listed: %s", screen.visible()).
 		False(strings.Contains(screen.visible(), "victim"))
 
-	// ...and it is gone from the store.
 	e.True(e.recordGone("victim"))
 
 	tm.write(keyCtrlC)
