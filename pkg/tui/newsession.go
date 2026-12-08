@@ -344,7 +344,7 @@ func (m *Model) dirPickKey(msg tea.KeyPressMsg) bool {
 		m.stepDir(-1)
 
 		return true
-	case keyPageTop, keyPageBottom:
+	case keyPageTop, keyPageBottom, keyPgUp, keyPgDown:
 		m.pick.pageKey(msg.String())
 		m.fillDir()
 

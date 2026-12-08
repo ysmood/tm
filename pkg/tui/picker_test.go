@@ -168,6 +168,19 @@ func TestPickerPageKeys(t *testing.T) {
 	press('h', 0)
 	press('h', 0) // nothing before it
 
+	// Page Down and Page Up do the same.
+	key := func(code rune, want int) {
+		g.Helper()
+
+		_, _ = p.update(tea.KeyPressMsg{Code: code})
+		g.Eq(p.list.Index(), want)
+	}
+
+	key(tea.KeyPgDown, 9)
+	key(tea.KeyPgDown, 19)
+	key(tea.KeyPgUp, 10)
+	key(tea.KeyPgUp, 0)
+
 	// Typed text is left alone.
 	g.Eq(p.input.Value(), "")
 }

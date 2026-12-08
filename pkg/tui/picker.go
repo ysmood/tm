@@ -376,7 +376,7 @@ func (p *picker) update(msg tea.KeyPressMsg) (pickerAction, tea.Cmd) {
 		p.list.CursorDown()
 
 		return pickNothing, nil
-	case keyPageTop, keyPageBottom:
+	case keyPageTop, keyPageBottom, keyPgUp, keyPgDown:
 		p.pageKey(msg.String())
 
 		return pickNothing, nil
@@ -426,35 +426,39 @@ const (
 )
 
 // Ctrl-H and Ctrl-L move the cursor to the top and the bottom of the page of
-// rows shown, as vim's H and L do (see pageKey).
+// rows shown, as vim's H and L do, and so do Page Up and Page Down (see
+// pageKey).
 const (
 	keyPageTop    = "ctrl+h"
 	keyPageBottom = "ctrl+l"
+	keyPgUp       = "pgup"
+	keyPgDown     = "pgdown"
 )
 
-// pageKey moves the cursor to the top (Ctrl-H) or the bottom (Ctrl-L) of the
-// page of rows shown, or, when it is there already, to the top of the page
-// before or the bottom of the page after: pressed on, it pages through the
-// list with the cursor kept at that edge.
+// pageKey moves the cursor to the top (Ctrl-H, Page Up) or the bottom
+// (Ctrl-L, Page Down) of the page of rows shown, or, when it is there
+// already, to the top of the page before or the bottom of the page after:
+// pressed on, it pages through the list with the cursor kept at that edge.
 func (p *picker) pageKey(key string) {
 	n := len(p.list.Items())
 	if n == 0 {
 		return
 	}
 
+	up := key == keyPageTop || key == keyPgUp
 	per := p.list.Paginator.PerPage
 	top := p.list.Paginator.Page * per
 	bottom := min(top+per, n) - 1
 	i := p.list.Index()
 
 	switch {
-	case key == keyPageTop && i > top:
+	case up && i > top:
 		p.list.Select(top)
-	case key == keyPageTop && top > 0:
+	case up && top > 0:
 		p.list.Select(top - per)
-	case key == keyPageBottom && i < bottom:
+	case !up && i < bottom:
 		p.list.Select(bottom)
-	case key == keyPageBottom && bottom < n-1:
+	case !up && bottom < n-1:
 		p.list.Select(min(bottom+per, n-1))
 	}
 }

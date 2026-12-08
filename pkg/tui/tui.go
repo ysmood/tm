@@ -1850,7 +1850,7 @@ func (m Model) viewHelp() string {
 
 	section("Keys", [][2]string{
 		{"↑/↓", "move the cursor (also Ctrl-P/N or Ctrl-K/J)"},
-		{"Ctrl-H/L", "to the top or bottom of the page; again for the page before or after"},
+		{"Ctrl-H/L", "to the top or bottom of the page; again for the page before or after (also PgUp/PgDn)"},
 		{"type", "fuzzy-filter the list"},
 		{"/", "as the first letter: list only the commands"},
 		{"enter", "select the highlighted row"},
