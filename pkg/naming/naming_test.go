@@ -10,15 +10,17 @@ import (
 	"github.com/ysmood/tm/pkg/naming"
 )
 
-func TestGenerateFromGitRepo(t *testing.T) {
+// Inside a git repository the name is still the directory's own, not the
+// repository's.
+func TestGenerateInGitRepo(t *testing.T) {
 	g := got.T(t)
 	repo := filepath.Join(t.TempDir(), "group", "myrepo")
 	g.E(os.MkdirAll(filepath.Join(repo, ".git"), 0o700))
 	deep := filepath.Join(repo, "pkg", "deep")
 	g.E(os.MkdirAll(deep, 0o700))
 
-	// The repo's last two path elements, not just its base name.
-	g.Eq(naming.Generate(deep, time.Unix(0, 0)), "group/myrepo")
+	g.Eq(naming.Generate(deep, time.Unix(0, 0)), "pkg/deep")
+	g.Eq(naming.Generate(repo, time.Unix(0, 0)), "group/myrepo")
 }
 
 func TestGenerateFromCwd(t *testing.T) {

@@ -1,23 +1,19 @@
 // Package naming generates default session names from the working directory,
-// the enclosing git repository, or the current time.
+// or the current time.
 package naming
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 )
 
-// Generate returns a default session name for cwd. It prefers the enclosing git
-// repository's path, then cwd, and finally a timestamp. Directory-derived names
-// keep the last two path elements (e.g. "/a/b/c/d" -> "c/d") so sibling repos
-// checked out under different parents stay distinguishable.
+// Generate returns a default session name for cwd: its last two path elements
+// (e.g. "/a/b/c/d" -> "c/d"), so directories of the same name under different
+// parents stay distinguishable, or a timestamp when cwd has none. It is the
+// directory itself, not the git repository it is in: a session started in a
+// repository's subdirectory was started there on purpose.
 func Generate(cwd string, now time.Time) string {
-	if root, ok := gitRoot(cwd); ok {
-		return lastTwo(root)
-	}
-
 	if cwd != "" {
 		base := filepath.Base(cwd)
 		if base != "." && base != string(filepath.Separator) && base != "" {
@@ -54,22 +50,4 @@ func Unique(base string, taken map[string]bool) string {
 			return candidate
 		}
 	}
-}
-
-// gitRoot walks up from dir looking for a directory containing a ".git" entry.
-func gitRoot(dir string) (string, bool) {
-	for dir != "" {
-		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && info.IsDir() {
-			return dir, true
-		}
-
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-
-		dir = parent
-	}
-
-	return "", false
 }

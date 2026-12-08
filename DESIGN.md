@@ -194,9 +194,9 @@ what the system has:
   (`Shift-Tab` steps back), and typing on from the `/` it leaves lists what is inside; a lone match
   is entered at once. A session in a namespace on another machine is offered only
   that machine's sessions' directories, and a typed absolute path as it is.
-- Then its name, generated from that directory, the git repo, or the current time, and selected
-  whole: `Enter` takes it, typing replaces it, and the arrow keys keep it to edit. `Esc` goes back
-  to the directory. Renaming only changes the label, the session keeps running.
+- Then its name: the directory's last two path elements (`~/repos/ysmood/tm/pkg` is `tm/pkg`), or
+  the current time, and selected whole: `Enter` takes it, typing replaces it, and the arrow keys
+  keep it to edit. `Esc` goes back to the directory. Renaming only changes the label, the session keeps running.
 - A session's row in the menu shows where it is working now, as tmux's pane path does: the
   directory of the program in its foreground (the shell at its prompt), read from the OS each time
   the list is drawn. Where that can't be read (Windows), it shows where the session started.
