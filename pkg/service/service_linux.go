@@ -7,6 +7,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // Manager names the service manager the service is kept by.
@@ -66,6 +67,12 @@ func (s *Service) Install() error {
 // another under its name.
 func (s *Service) Start() error {
 	if _, err := os.Stat(s.Where()); err == nil {
+		// A unit installed from a tm since moved runs a program that is gone: it
+		// is installed again, for this tm, which starts the server.
+		if s.programGone() {
+			return s.Install()
+		}
+
 		if _, err := s.systemctl("start", s.unit()); err == nil {
 			return nil
 		}
@@ -133,4 +140,27 @@ func (s *Service) lingering() bool {
 	_, err = os.Stat(filepath.Join(s.lingerDir, u.Username))
 
 	return err == nil
+}
+
+// installedExe is the tm binary the unit's file runs, "" when it names none:
+// its ExecStart's program, as systemdQuote wrote it.
+func installedExe(file string) string {
+	for line := range strings.Lines(file) {
+		v, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+		if !ok {
+			continue
+		}
+
+		v, ok = strings.CutSuffix(v, " server")
+		if !ok || len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+			return ""
+		}
+
+		v = strings.ReplaceAll(v[1:len(v)-1], "$$", "$")
+		v = strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(v)
+
+		return strings.ReplaceAll(v, "%%", "%")
+	}
+
+	return ""
 }

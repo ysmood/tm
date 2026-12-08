@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ysmood/got"
 
@@ -32,6 +33,16 @@ func testService(t *testing.T, homeName string, environ []string) (*Service, *fa
 	s.lingerDir = filepath.Join(home, "linger")
 
 	return s, f
+}
+
+// testExe is an executable file standing in for a tm binary that is there.
+func testExe(t *testing.T) string {
+	t.Helper()
+
+	p := filepath.Join(t.TempDir(), "tm")
+	got.T(t).E(os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755))
+
+	return p
 }
 
 // fakeManager stands in for a service manager's command, recording each call.
@@ -214,4 +225,22 @@ func TestRunCommand(t *testing.T) {
 	s.Env = []string{`TM_HOME=C:\100%`}
 	_, err = s.runCommand()
 	g.Is(err, errCmdUnsafe)
+}
+
+// A service manager's command that doesn't answer is killed once runTimeout
+// passes, so tm never waits on it for good.
+func TestRunTimeout(t *testing.T) {
+	g := got.T(t)
+
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("no sleep")
+	}
+
+	old := runTimeout
+	runTimeout = 100 * time.Millisecond
+
+	t.Cleanup(func() { runTimeout = old })
+
+	_, err := run("sleep", "10")
+	g.Has(err.Error(), "no answer in 100ms")
 }

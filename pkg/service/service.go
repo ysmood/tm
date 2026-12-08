@@ -16,12 +16,15 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ysmood/tm/pkg/config"
 	"github.com/ysmood/tm/pkg/lock"
@@ -180,6 +183,26 @@ func (s *Service) installFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o644) //nolint:gosec // a unit file is read by the service manager
 }
 
+// programGone reports whether the installed service runs a program that is no
+// longer there: tm was moved, or removed, since it was installed. The service
+// manager can't start that, and launchd doesn't say so: it takes a kickstart
+// of it and never answers.
+func (s *Service) programGone() bool {
+	b, err := os.ReadFile(s.Where())
+	if err != nil {
+		return false
+	}
+
+	exe := installedExe(string(b))
+	if exe == "" {
+		return false
+	}
+
+	_, err = os.Stat(exe)
+
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // fileState fills in what a service kept as a file reports: whether it exists,
 // and whether it holds content.
 func fileState(path, content string) (installed, current bool) {
@@ -191,11 +214,24 @@ func fileState(path, content string) (installed, current bool) {
 	return true, string(b) == content
 }
 
+// runTimeout bounds how long a service manager's command may take. tm waits
+// on them before it can reach its server, and launchctl kickstart, for one,
+// never returns for an agent whose program is gone.
+var runTimeout = 15 * time.Second
+
 // run runs a command and returns its combined output, trimmed, with the
-// output folded into the error when it fails.
+// output folded into the error when it fails, or when it takes longer than
+// runTimeout, when it is killed.
 func run(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	defer cancel()
+
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	s := strings.TrimSpace(string(out))
+
+	if ctx.Err() != nil {
+		return s, fmt.Errorf("%s %s: no answer in %s", name, strings.Join(args, " "), runTimeout)
+	}
 
 	if err != nil {
 		if s != "" {

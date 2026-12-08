@@ -92,3 +92,7 @@ func (s *Service) Status() (State, error) {
 // Start fails: the registry starts nothing on demand, so tm starts the server
 // itself (see launch.Server).
 func (s *Service) Start() error { return ErrUnsupported }
+
+// installedExe is the program the Run entry runs; the Run entry is read only
+// at login, never by Start, so it isn't looked for.
+func installedExe(string) string { return "" }

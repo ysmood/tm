@@ -129,12 +129,58 @@ func TestStartLaunchd(t *testing.T) {
 	g.E(s.Start())
 	g.Eq(f.calls, []string{printJob, "launchctl bootout " + s.jobTarget(), bootstrapJob})
 
+	s.Exe = testExe(t)
 	g.E(s.installFile(s.Where(), s.launchdPlist()))
 
 	f.calls = nil
 
 	g.E(s.Start())
 	g.Eq(f.calls, []string{"launchctl kickstart " + s.target()})
+}
+
+// An agent installed from a tm since moved runs a program that is gone, which
+// launchd can't start and a kickstart of never answers: Start installs it
+// again, for this tm, instead.
+func TestStartLaunchdMoved(t *testing.T) {
+	g := got.T(t)
+
+	s, f := testService(t, ".tm", []string{testPATH})
+	s.Exe = "/gone/tm"
+	g.E(s.installFile(s.Where(), s.launchdPlist()))
+	g.True(s.programGone())
+
+	f.answer = func(call string) (string, error) {
+		if strings.HasPrefix(call, "launchctl kickstart") {
+			return "", errors.New("a kickstart of a gone program never answers")
+		}
+
+		return "", nil
+	}
+
+	s.Exe = testExe(t)
+
+	g.E(s.Start())
+	g.Eq(f.calls, []string{
+		"launchctl print " + s.target(),
+		"launchctl bootout " + s.target(),
+		"launchctl bootstrap " + domain() + " " + s.Where(),
+	})
+
+	b, err := os.ReadFile(s.Where())
+	g.E(err)
+	g.Eq(string(b), s.launchdPlist())
+	g.False(s.programGone())
+}
+
+// The agent's file names the program it runs, as written, & and all.
+func TestInstalledExeLaunchd(t *testing.T) {
+	g := got.T(t)
+
+	s, _ := testService(t, ".tm", []string{testPATH})
+	s.Exe = "/Apps/R&D <x>/tm"
+
+	g.Eq(installedExe(s.launchdPlist()), s.Exe)
+	g.Eq(installedExe("<plist/>"), "")
 }
 
 // Where launchd won't take the job — a user logged in over ssh alone has no

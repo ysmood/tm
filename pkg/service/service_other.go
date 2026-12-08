@@ -19,3 +19,6 @@ func (s *Service) Status() (State, error) { return State{Running: s.running()}, 
 
 // Start fails: tm knows no service manager to start the server with here.
 func (s *Service) Start() error { return ErrUnsupported }
+
+// installedExe is the program an installed service runs: none here.
+func installedExe(string) string { return "" }

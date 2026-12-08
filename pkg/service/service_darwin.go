@@ -1,6 +1,7 @@
 package service
 
 import (
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -71,6 +72,12 @@ func (s *Service) jobFile() string { return filepath.Join(s.Paths.Home, "server.
 // the server lock.
 func (s *Service) Start() error {
 	if _, err := os.Stat(s.Where()); err == nil {
+		// An agent installed from a tm since moved runs a program that is gone:
+		// it is installed again, for this tm, which starts the server.
+		if s.programGone() {
+			return s.Install()
+		}
+
 		if _, err := s.run("launchctl", "kickstart", s.target()); err == nil {
 			return nil
 		}
@@ -159,6 +166,20 @@ func (s *Service) Status() (State, error) {
 	}
 
 	return st, nil
+}
+
+// agentProgram is where an agent's file gives the program it runs: the first
+// of its ProgramArguments.
+var agentProgram = regexp.MustCompile(`<key>ProgramArguments</key>\s*<array>\s*<string>([^<]*)</string>`)
+
+// installedExe is the tm binary the agent's file runs, "" when it names none.
+func installedExe(file string) string {
+	m := agentProgram.FindStringSubmatch(file)
+	if m == nil {
+		return ""
+	}
+
+	return html.UnescapeString(m[1])
 }
 
 // pidLine is where `launchctl print` gives a running job's process id.

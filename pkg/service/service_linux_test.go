@@ -124,6 +124,7 @@ func TestStartSystemd(t *testing.T) {
 	g.E(s.Start())
 	g.Neq(f.calls[0], first)
 
+	s.Exe = testExe(t)
 	g.E(s.installFile(s.Where(), s.systemdUnit()))
 
 	f.calls = nil
@@ -143,4 +144,40 @@ func TestStartSystemd(t *testing.T) {
 	g.E(s.Start())
 	g.Len(f.calls, 2)
 	g.Has(f.calls[1], "systemd-run --user ")
+}
+
+// A unit installed from a tm since moved runs a program that is gone: Start
+// installs it again, for this tm, which restarts it.
+func TestStartSystemdMoved(t *testing.T) {
+	g := got.T(t)
+
+	s, f := testService(t, ".tm", []string{testPATH})
+	s.Exe = "/gone/tm"
+	g.E(s.installFile(s.Where(), s.systemdUnit()))
+	g.True(s.programGone())
+
+	s.Exe = testExe(t)
+
+	g.E(s.Start())
+	g.Eq(f.calls, []string{
+		"systemctl --user daemon-reload",
+		"systemctl --user enable tm.service",
+		"systemctl --user restart tm.service",
+	})
+
+	b, err := os.ReadFile(s.Where())
+	g.E(err)
+	g.Eq(string(b), s.systemdUnit())
+	g.False(s.programGone())
+}
+
+// The unit's file names the program it runs, as written, quoting and all.
+func TestInstalledExeSystemd(t *testing.T) {
+	g := got.T(t)
+
+	s, _ := testService(t, ".tm", []string{testPATH})
+	s.Exe = `/opt/a "b" \c $d 100%/tm`
+
+	g.Eq(installedExe(s.systemdUnit()), s.Exe)
+	g.Eq(installedExe("[Service]\n"), "")
 }
