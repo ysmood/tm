@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -121,11 +122,21 @@ func TestNewSessionDirBrowse(t *testing.T) {
 	m = typeStr(m, ".")
 	g.Eq(rows(m), []string{filepath.Join(root, ".git")})
 
-	// Tab moves into the lone match.
+	// Tab fills the lone match in, its "/" not confirmed yet; Tab again
+	// confirms it, listing what is inside.
+	app := filepath.Join(root, "app")
+	g.E(os.Mkdir(filepath.Join(app, "x"), 0o755))
+
 	m.pick.setQuery(root + "/a")
 	m = send(m, tea.KeyPressMsg{Code: tea.KeyTab})
-	g.Eq(m.pick.input.Value(), filepath.Join(root, "app")+"/")
-	g.Eq(rows(m), []string{filepath.Join(root, "app")})
+	g.Eq(m.pick.input.Value(), app+"/")
+	g.True(m.tabbing)
+	g.Eq(rows(m), []string{app})
+
+	m = send(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	g.Eq(m.pick.input.Value(), app+"/")
+	g.False(m.tabbing)
+	g.Eq(rows(m), []string{app, filepath.Join(app, "x")})
 
 	send(send(m, keyEnterMsg), keyEnterMsg)
 	g.Eq((*created)[0].Cwd, filepath.Join(root, "app"))
@@ -198,9 +209,9 @@ func TestNewSessionDirRemote(t *testing.T) {
 	g.Eq((*created)[0].Cwd, "/srv/other")
 }
 
-// Tab steps through the directories as zsh's menu completion does: each press
-// fills the next one in, the list staying put, round and round, and Shift-Tab
-// steps back. Typing on from the filled-in "/" lists what is inside it.
+// Ctrl-N and Ctrl-P, and the arrows, step through the directories filling each in, the list
+// staying put, round and round; Tab fills the highlighted one in, its "/" not
+// confirmed yet, and confirms it when pressed again, listing what is inside.
 func TestNewSessionDirTabCycles(t *testing.T) {
 	g := got.T(t)
 	root := dirTree(t)
@@ -212,31 +223,51 @@ func TestNewSessionDirTabCycles(t *testing.T) {
 	all := []string{root, app, lib}
 	g.Eq(rows(m), all)
 
-	tab := func(code rune, mod tea.KeyMod, want string) {
+	press := func(msg tea.KeyPressMsg, want string) {
 		g.Helper()
 
-		m = send(m, tea.KeyPressMsg{Code: code, Mod: mod})
+		m = send(m, msg)
 		g.Eq(m.pick.input.Value(), want+"/")
+		g.True(m.tabbing)
 		g.Eq(rows(m), all)
 
 		it, _ := m.pick.selected()
 		g.Eq(it.label, want)
 	}
 
-	tab(tea.KeyTab, 0, root) // the first Tab fills in the highlighted row
-	tab(tea.KeyTab, 0, app)
-	tab(tea.KeyTab, 0, lib)
-	tab(tea.KeyTab, 0, root) // round again
-	tab(tea.KeyTab, tea.ModShift, lib)
+	press(tea.KeyPressMsg{Code: tea.KeyTab}, root) // fills in the highlighted row
+	press(ctrlKey('n'), app)
+	press(ctrlKey('n'), lib)
+	press(ctrlKey('n'), root) // round again
+	press(ctrlKey('p'), lib)
+	press(tea.KeyPressMsg{Code: tea.KeyUp}, app) // the arrows, the same
+	press(keyDownMsg, lib)
+	press(ctrlKey('j'), root) // and Ctrl-J and Ctrl-K
+	press(ctrlKey('k'), lib)
 
-	// Typing on ends it, from what was filled in: here into lib.
-	g.E(os.Mkdir(filepath.Join(lib, "sub"), 0o755))
+	// Tab again confirms it.
+	confirmed := send(m, tea.KeyPressMsg{Code: tea.KeyTab})
+	g.False(confirmed.tabbing)
+	g.Eq(confirmed.pick.input.Value(), lib+"/")
 
+	// The "/" filled in is drawn dim until it is confirmed: typing "/" does
+	// that, without a second one, and lists what is inside.
+	sub := filepath.Join(lib, "sub")
+	g.E(os.Mkdir(sub, 0o755))
+	g.Has(m.View().Content, lib+styles().dim.Render("/"))
+
+	m = typeStr(m, "/")
+	g.Eq(m.pick.input.Value(), lib+"/")
+	g.False(m.tabbing)
+	g.Eq(rows(m), []string{lib, sub})
+	g.False(strings.Contains(m.View().Content, styles().dim.Render("/")))
+
+	// Typing on goes on from there.
 	m = typeStr(m, "s")
-	g.Eq(rows(m), []string{filepath.Join(lib, "sub")})
+	g.Eq(rows(m), []string{sub})
 
 	send(send(m, keyEnterMsg), keyEnterMsg)
-	g.Eq((*created)[0].Cwd, filepath.Join(lib, "sub"))
+	g.Eq((*created)[0].Cwd, sub)
 }
 
 // Words that aren't a path fuzzy-match the listed directories' whole paths,

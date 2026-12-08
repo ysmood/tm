@@ -189,11 +189,11 @@ what the system has:
   installed. Typed letters fuzzy-match the listed directories' whole paths, so `crust` finds
   `~/repos/crustdata/carbon-infra`. Typing a path (`/` or `~` first) browses the file system
   instead, its last element fuzzy-matched against the names in the folder before it:
-  `~/repos/crustdata/inf` finds `carbon-infra`. `Tab` completes as zsh's menu completion
-  does: it fills in the highlighted directory, the next press the next one, round and round
-  (`Shift-Tab` steps back), and typing on from the `/` it leaves lists what is inside; a lone match
-  is entered at once. A session in a namespace on another machine is offered only
-  that machine's sessions' directories, and a typed absolute path as it is.
+  `~/repos/crustdata/inf` finds `carbon-infra`. `Tab` completes as zsh does: it fills in the
+  highlighted directory with a dim `/`, not confirmed yet, and pressed again confirms it, listing
+  what is inside; so does typing `/`. `↓`/`↑` (or `Ctrl-N`/`Ctrl-P`, `Ctrl-J`/`Ctrl-K`) move through the rows filling each in.
+  A session in a namespace on another machine is offered only that machine's sessions'
+  directories, and a typed absolute path as it is.
 - Then its name: the directory's last two path elements (`~/repos/ysmood/tm/pkg` is `tm/pkg`), or
   the current time, and selected whole: `Enter` takes it, typing replaces it, and the arrow keys
   keep it to edit. `Esc` goes back to the directory. Renaming only changes the label, the session keeps running.

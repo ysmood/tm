@@ -325,27 +325,77 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// completeDir is Tab (step 1) and Shift-Tab (step -1) in the directory
-// picker, which work as zsh's menu completion does. The first Tab fills the
-// query in with the highlighted directory and a trailing "/"; pressing it
-// again moves to the next row, and fills that one in instead, the rows
-// staying as they were, so it steps through them all, round and round. Any
-// other key ends that: typing on from the "/" lists what is inside (see
-// dirRows), and Enter takes the directory filled in. When the list holds just
-// one row, Tab goes into it at once, its subdirectories listed, as zsh
-// completes a lone match.
-func (m *Model) completeDir(step int) {
+// dirPickKey handles the keys the directory picker has of its own: Tab,
+// Ctrl-N and Ctrl-P fill a directory into the query, as zsh's completion does
+// (see completeDir), and "/" confirms one filled in. It reports whether the
+// key is used up; any other key goes on to the picker, and leaves what was
+// filled in as typed text.
+func (m *Model) dirPickKey(msg tea.KeyPressMsg) bool {
+	switch msg.String() {
+	case keyTab:
+		m.completeDir()
+
+		return true
+	case keyCtrlN, keyCtrlJ, keyDown:
+		m.stepDir(1)
+
+		return true
+	case keyCtrlP, keyCtrlK, keyUp:
+		m.stepDir(-1)
+
+		return true
+	case keyPageTop, keyPageBottom:
+		m.pick.pageKey(msg.String())
+		m.fillDir()
+
+		return true
+	case "/":
+		if m.tabbing {
+			m.confirmDir()
+
+			return true
+		}
+	}
+
+	m.tabbing = false
+
+	return false
+}
+
+// completeDir is Tab in the directory picker, which works as zsh's
+// completion does: the first press fills the query in with the highlighted
+// directory and a trailing "/" that is not confirmed yet — drawn dim, the rows
+// staying as they were — and the next confirms it, listing what is inside (see
+// confirmDir), as typing "/" does too. Typing anything else goes on from the
+// "/", and Enter takes the directory filled in. Ctrl-N and Ctrl-P move through
+// the rows filling each in (see stepDir).
+func (m *Model) completeDir() {
+	if m.tabbing {
+		m.confirmDir()
+
+		return
+	}
+
+	m.fillDir()
+}
+
+// stepDir is Ctrl-N, Ctrl-J or Down (step 1) and Ctrl-P, Ctrl-K or Up (step -1)
+// in the directory picker: it
+// moves to the next or previous row, round and round, and fills that one in
+// as Tab does, the rows staying as they were.
+func (m *Model) stepDir(step int) {
 	n := len(m.pick.list.Items())
 	if n == 0 {
 		return
 	}
 
-	if m.tabbing {
-		m.pick.list.Select((m.pick.list.Index() + step + n) % n)
-	} else if step < 0 {
-		return
-	}
+	m.pick.list.Select((m.pick.list.Index() + step + n) % n)
+	m.fillDir()
+}
 
+// fillDir fills the query in with the highlighted directory and a "/" not
+// confirmed yet.
+func (m *Model) fillDir() {
 	it, ok := m.pick.selected()
 	if !ok {
 		return
@@ -356,18 +406,27 @@ func (m *Model) completeDir(step int) {
 		return
 	}
 
-	q := strings.TrimSuffix(m.shortPath(p.path), "/") + "/"
-
-	if n == 1 {
-		m.tabbing = false
-		m.pick.setQuery(q)
-
-		return
-	}
-
 	m.tabbing = true
-	m.pick.input.SetValue(q)
+	m.pick.input.SetValue(strings.TrimSuffix(m.shortPath(p.path), "/") + "/")
 	m.pick.input.CursorEnd()
+}
+
+// confirmDir confirms the "/" Tab filled in, listing what is inside the
+// directory.
+func (m *Model) confirmDir() {
+	m.tabbing = false
+	m.pick.setQuery(m.pick.input.Value())
+}
+
+// dirInputView is the directory picker's query line while Tab has filled a
+// directory in: its "/" dim, as it is not confirmed yet (see completeDir).
+func (m Model) dirInputView() string {
+	th := styles()
+	q := m.pick.input.Value()
+	prompt := m.pick.input.Styles().Focused.Prompt.Render(m.pick.input.Prompt)
+	cursor := lipgloss.NewStyle().Reverse(true).Render(" ")
+
+	return prompt + strings.TrimSuffix(q, "/") + th.dim.Render("/") + cursor
 }
 
 // selectNewSessionDir takes the directory picked in the first step (its row's
@@ -409,7 +468,7 @@ func (m *Model) selectionKey(msg tea.KeyPressMsg) bool {
 		m.input.CursorEnd()
 
 		return true
-	case "backspace", "delete", "ctrl+w", "ctrl+u", "ctrl+k", "ctrl+h",
+	case "backspace", "delete", "ctrl+w", "ctrl+u", keyCtrlK, keyPageTop,
 		"alt+backspace", "ctrl+backspace", "meta+backspace",
 		"alt+delete", "alt+d", "ctrl+delete", "meta+delete":
 		m.input.SetValue("")
