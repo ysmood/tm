@@ -202,7 +202,7 @@ func (e *tmEnv) termRows() int {
 
 // setupTM prepares an isolated tm installation for an end-to-end test and runs
 // the test in parallel with the others. Any session still running when the test
-// ends is killed (see killLeftoverWorkers), so a detached session never outlives
+// ends is killed (see cleanUpProcesses), so a detached session never outlives
 // the test that made it.
 func setupTM(t *testing.T) *tmEnv {
 	g := got.T(t)
@@ -238,8 +238,7 @@ func newEnv(g got.G, paths config.Paths) *tmEnv {
 
 	e := &tmEnv{G: g, paths: paths, st: store.New(paths), bin: bin, env: childEnv(paths)}
 	e.logServerOnFailure()
-	e.stopServer()
-	e.killLeftoverWorkers()
+	e.cleanUpProcesses()
 
 	def, err := e.st.EnsureDefaultNamespace()
 	g.E(err)
@@ -283,31 +282,43 @@ func (e *tmEnv) logServerOnFailure() {
 	})
 }
 
-// killLeftoverWorkers registers a cleanup that kills the workers of any sessions
-// still running when the test ends. It only ever sees this test's own sessions:
-// the store it reads is the test's private TM_HOME.
-func (e *tmEnv) killLeftoverWorkers() {
+// cleanUpProcesses registers a cleanup that ends what the test left running:
+// its server and the workers of its sessions. The server goes first, with
+// `tm server --stop`: a server restarts the session of a worker that dies, so
+// killing the workers under it would only have it start new ones, which
+// nothing would end. Its Bye tells the workers not to restart it either.
+//
+// It runs twice, since a test may have crashed the server itself: its
+// workers then restart one as soon as they notice, which the first stop can
+// miss, and which would restart what the first kill ended. The second stop
+// ends that one, and the second kill what it restarted.
+func (e *tmEnv) cleanUpProcesses() {
 	e.Cleanup(func() {
-		sessions, _ := e.st.ListSessions()
-		for _, s := range sessions {
-			if s.PID > 0 {
-				_ = syscall.Kill(s.PID, syscall.SIGKILL)
-			}
+		for range 2 {
+			e.stopTestServer()
+			e.killWorkers()
 		}
 	})
 }
 
-// stopServer registers a cleanup that stops the test's server, if one was
-// started, with `tm server --stop` — so its workers, which a crashed server
-// would have restart it, let it go. Registered before killLeftoverWorkers, it
-// runs after it: a worker still waiting to restart a server the test crashed
-// would otherwise start one after this stop, and leave it running.
-func (e *tmEnv) stopServer() {
-	e.Cleanup(func() {
-		cmd := exec.Command(e.bin, "server", "--stop")
-		cmd.Env = e.env
-		_ = cmd.Run()
-	})
+// killWorkers kills the workers of the sessions still running. It only ever
+// sees this test's own sessions: the store it reads is the test's private
+// TM_HOME.
+func (e *tmEnv) killWorkers() {
+	sessions, _ := e.st.ListSessions()
+	for _, s := range sessions {
+		if s.PID > 0 {
+			_ = syscall.Kill(s.PID, syscall.SIGKILL)
+		}
+	}
+}
+
+// stopTestServer stops the test's server, if one runs, with `tm server
+// --stop`.
+func (e *tmEnv) stopTestServer() {
+	cmd := exec.Command(e.bin, "server", "--stop")
+	cmd.Env = e.env
+	_ = cmd.Run()
 }
 
 // client connects to the test's server, starting it if need be, as tm does.
