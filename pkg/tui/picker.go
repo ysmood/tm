@@ -368,12 +368,16 @@ func (p *picker) refilter() {
 // textarea shortcuts (j/k/g) filter rather than act.
 func (p *picker) update(msg tea.KeyPressMsg) (pickerAction, tea.Cmd) {
 	switch msg.String() {
-	case "up", "ctrl+k", "ctrl+p":
+	case keyUp, keyCtrlK, keyCtrlP:
 		p.list.CursorUp()
 
 		return pickNothing, nil
-	case "down", "ctrl+j", "ctrl+n":
+	case keyDown, keyCtrlJ, keyCtrlN:
 		p.list.CursorDown()
+
+		return pickNothing, nil
+	case keyPageTop, keyPageBottom:
+		p.pageKey(msg.String())
 
 		return pickNothing, nil
 	case keyEnter:
@@ -408,6 +412,51 @@ func (p *picker) update(msg tea.KeyPressMsg) (pickerAction, tea.Cmd) {
 	}
 
 	return pickNothing, cmd
+}
+
+// The keys that move the cursor a row: the arrows, and Ctrl-P/N and Ctrl-K/J
+// as in Emacs and vim.
+const (
+	keyUp    = "up"
+	keyDown  = "down"
+	keyCtrlP = "ctrl+p"
+	keyCtrlN = "ctrl+n"
+	keyCtrlK = "ctrl+k"
+	keyCtrlJ = "ctrl+j"
+)
+
+// Ctrl-H and Ctrl-L move the cursor to the top and the bottom of the page of
+// rows shown, as vim's H and L do (see pageKey).
+const (
+	keyPageTop    = "ctrl+h"
+	keyPageBottom = "ctrl+l"
+)
+
+// pageKey moves the cursor to the top (Ctrl-H) or the bottom (Ctrl-L) of the
+// page of rows shown, or, when it is there already, to the top of the page
+// before or the bottom of the page after: pressed on, it pages through the
+// list with the cursor kept at that edge.
+func (p *picker) pageKey(key string) {
+	n := len(p.list.Items())
+	if n == 0 {
+		return
+	}
+
+	per := p.list.Paginator.PerPage
+	top := p.list.Paginator.Page * per
+	bottom := min(top+per, n) - 1
+	i := p.list.Index()
+
+	switch {
+	case key == keyPageTop && i > top:
+		p.list.Select(top)
+	case key == keyPageTop && top > 0:
+		p.list.Select(top - per)
+	case key == keyPageBottom && i < bottom:
+		p.list.Select(bottom)
+	case key == keyPageBottom && bottom < n-1:
+		p.list.Select(min(bottom+per, n-1))
+	}
 }
 
 // paste inserts text into the query at the cursor, narrowing the list as typing

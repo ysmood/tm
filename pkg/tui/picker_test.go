@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -133,4 +134,40 @@ func TestPickerSessionDir(t *testing.T) {
 	g.Has(web, "/web")
 	g.True(!strings.Contains(web, "~/repos/web"))
 	g.Lte(ansi.StringWidth(web), minBoxWidth)
+}
+
+// Ctrl-H and Ctrl-L move the cursor to the top and the bottom of the page of
+// rows shown; pressed again there, to the top of the page before or the
+// bottom of the page after.
+func TestPickerPageKeys(t *testing.T) {
+	g := got.T(t)
+
+	p := newPicker()
+
+	items := make([]pickerItem, 25)
+	for i := range items {
+		items[i] = pickerItem{label: strconv.Itoa(i)}
+	}
+
+	p.setItems(items)
+	g.Eq(p.list.Paginator.PerPage, maxRows)
+
+	press := func(code rune, want int) {
+		g.Helper()
+
+		_, _ = p.update(ctrlKey(code))
+		g.Eq(p.list.Index(), want)
+	}
+
+	press('l', 9)  // the bottom of the first page
+	press('l', 19) // the bottom of the next
+	press('l', 24) // the last page holds fewer
+	press('l', 24) // nothing after it
+	press('h', 20) // the top of this page
+	press('h', 10) // the top of the page before
+	press('h', 0)
+	press('h', 0) // nothing before it
+
+	// Typed text is left alone.
+	g.Eq(p.input.Value(), "")
 }

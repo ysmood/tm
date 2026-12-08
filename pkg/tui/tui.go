@@ -1140,8 +1140,7 @@ const (
 	keyEnter    = "enter"
 	keyCtrlD    = "ctrl+d"
 	keyCtrlV    = "ctrl+v"
-	keyTab      = "tab"
-	keyShiftTab = "shift+tab"
+	keyTab   = "tab"
 )
 
 func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1162,21 +1161,8 @@ func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Tab and Shift-Tab in the directory picker complete a directory into the
-	// query, as zsh's menu completion does (see completeDir).
-	if m.pickFor == pickNewSessionDir {
-		switch msg.String() {
-		case keyTab:
-			m.completeDir(1)
-
-			return m, nil
-		case keyShiftTab:
-			m.completeDir(-1)
-
-			return m, nil
-		}
-
-		m.tabbing = false
+	if m.pickFor == pickNewSessionDir && m.dirPickKey(msg) {
+		return m, nil
 	}
 
 	action, cmd := m.pick.update(msg)
@@ -1737,7 +1723,12 @@ const maxRows = 10
 // (its top border titled with the session/namespace/status header) above the list
 // box, matching the inline picker layout.
 func (m Model) viewPick() string {
-	return m.box(m.headerTitle(), []string{m.pick.inputView(), m.pick.listView()})
+	input := m.pick.inputView()
+	if m.pickFor == pickNewSessionDir && m.tabbing {
+		input = m.dirInputView()
+	}
+
+	return m.box(m.headerTitle(), []string{input, m.pick.listView()})
 }
 
 // maxHeaderName caps a namespace's name in the header, so a long one, as
@@ -1855,10 +1846,11 @@ func padTrunc(s string, w int) string {
 func (m Model) viewHelp() string {
 	var b strings.Builder
 
-	section := func(title string, rows [][2]string) { writeSection(&b, title, rows) }
+	section := func(title string, rows [][2]string) { m.writeSection(&b, title, rows) }
 
 	section("Keys", [][2]string{
 		{"↑/↓", "move the cursor (also Ctrl-P/N or Ctrl-K/J)"},
+		{"Ctrl-H/L", "to the top or bottom of the page; again for the page before or after"},
 		{"type", "fuzzy-filter the list"},
 		{"/", "as the first letter: list only the commands"},
 		{"enter", "select the highlighted row"},
@@ -1866,7 +1858,9 @@ func (m Model) viewHelp() string {
 		{"Ctrl-C", "quit"},
 		{`Ctrl-\`, "open this menu from a session; detach back to the menu; at the top level: leave tm"},
 		{"Ctrl-T", "new session (from the main menu): pick where it starts, then name it"},
-		{"tab", "picking where a new session starts: fill in the directory; again for the next one (Shift-Tab back)"},
+		{"tab", "picking where a new session starts: fill in the directory; again, or /, to enter it"},
+		{"↓/↑", "picking where a new session starts: to the next or previous directory, filled in " +
+			"(also Ctrl-N/P, Ctrl-J/K)"},
 		{"Ctrl-G", "use namespace (from the main menu)"},
 		{"Ctrl-D", "like esc when the filter is empty (EOF)"},
 		{"Ctrl-V", "paste the clipboard; the terminal's own paste works too"},

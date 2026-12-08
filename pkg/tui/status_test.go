@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/got"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/store"
@@ -187,4 +188,20 @@ func TestStatusNamespaces(t *testing.T) {
 	g.Has(v, "pid 4242 · up 1h")
 	g.Has(v, "starting")
 	g.Has(v, "on devbox · relayed")
+}
+
+// On a narrow terminal a /help description wraps, its lines lined up under its
+// first, rather than being cut at the box's edge.
+func TestHelpWraps(t *testing.T) {
+	g := got.T(t)
+
+	m := send(New(newAPI(newStore(g, t))), tea.WindowSizeMsg{Width: 50, Height: 24})
+	help := ansi.Strip(m.viewHelp())
+
+	for line := range strings.Lines(help) {
+		g.Lte(ansi.StringWidth(strings.TrimRight(line, "\n")), 50)
+	}
+
+	// The end of a long description is there, on a line of its own, lined up.
+	g.Has(help, "│"+strings.Repeat(" ", 1+2+sectionKey)+"running, and tm starts it")
 }

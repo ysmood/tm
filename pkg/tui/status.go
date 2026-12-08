@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/proto"
 )
@@ -127,7 +128,7 @@ func (m Model) viewStatus(now time.Time) string {
 		overview = append(overview, [2]string{"server", server})
 	}
 
-	writeSection(&b, "Overview", overview)
+	m.writeSection(&b, "Overview", overview)
 	m.writeNamespaces(&b)
 
 	title := "Sessions in " + s.nsLabel
@@ -234,11 +235,18 @@ func columns(cells [][]string, alignRight func(col int) bool) []string {
 	return lines
 }
 
+// sectionKey is the cells a section's labels take, the values lined up after.
+const sectionKey = 18
+
 // writeSection writes a titled block of label/value rows, the layout the /help
-// and /status pages share, followed by a blank line.
-func writeSection(b *strings.Builder, title string, rows [][2]string) {
+// and /status pages share, followed by a blank line. A value too long for the
+// page's width wraps, its lines lined up under its first, rather than being
+// cut at the box's edge.
+func (m Model) writeSection(b *strings.Builder, title string, rows [][2]string) {
 	th := styles()
-	key := th.cmd.Width(18)
+	key := th.cmd.Width(sectionKey)
+	indent := strings.Repeat(" ", 2+sectionKey)
+	width := max(minDesc, m.width-boxChrome-len(indent))
 
 	b.WriteString(th.session.Render(title))
 	b.WriteString("\n")
@@ -246,7 +254,15 @@ func writeSection(b *strings.Builder, title string, rows [][2]string) {
 	for _, r := range rows {
 		b.WriteString("  ")
 		b.WriteString(key.Render(r[0]))
-		b.WriteString(r[1])
+
+		for i, line := range strings.Split(ansi.Wrap(r[1], width, ""), "\n") {
+			if i > 0 {
+				b.WriteString("\n" + indent)
+			}
+
+			b.WriteString(strings.TrimRight(line, " "))
+		}
+
 		b.WriteString("\n")
 	}
 
@@ -310,7 +326,7 @@ func (m Model) writeNamespaces(b *strings.Builder) {
 			rows = append(rows, [2]string{m.nsLabel(n.ID), state})
 		}
 
-		writeSection(b, "Shared namespaces", rows)
+		m.writeSection(b, "Shared namespaces", rows)
 	}
 
 	if len(s.remotes) > 0 {
@@ -320,7 +336,7 @@ func (m Model) writeNamespaces(b *strings.Builder) {
 			rows = append(rows, [2]string{m.nsLabel(n.ID), remoteSummary(n)})
 		}
 
-		writeSection(b, "Remote namespaces", rows)
+		m.writeSection(b, "Remote namespaces", rows)
 	}
 }
 
