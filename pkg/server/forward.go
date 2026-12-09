@@ -55,11 +55,13 @@ func (s *Server) forward(op string, a proto.Args) (res any, ok bool, err error) 
 	case proto.OpSessionsGet:
 		res, err = timed(func() (proto.Session, error) { return c.Session(a.NS, a.ID) })
 	case proto.OpSessionsPropose:
-		res, err = timed(func() (string, error) { return c.ProposeName(a.NS, "") })
+		res, err = timed(func() (string, error) { return c.ProposeName(a.NS, a.Cwd) })
 	case proto.OpSessionsCreate:
-		// Never the local client's environment or directory: they belong to
-		// this machine. The remote server picks its own.
-		req := proto.CreateSession{NS: a.Create.NS, Name: a.Create.Name}
+		// The directory is one of the remote machine's, picked from its sessions'
+		// (or typed); the remote server falls back to its own when it has no such
+		// directory. Never the local client's environment or shell: they belong
+		// to this machine.
+		req := proto.CreateSession{NS: a.Create.NS, Name: a.Create.Name, Cwd: a.Create.Cwd}
 		res, err = timed(func() (proto.Session, error) { return c.CreateSession(req) })
 	case proto.OpSessionsRename:
 		_, err = timed(func() (any, error) { return nil, c.RenameSession(a.NS, a.ID, a.Name) })

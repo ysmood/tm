@@ -281,7 +281,8 @@ A namespace groups sessions; the menu shows only the current namespace's session
 
 A shared namespace works in another machine's menu like one of its own: its sessions are listed,
 and attaching, creating, renaming and killing them all work. A session created from another machine
-starts in the directory of the namespace's newest session.
+starts in the directory picked there, and is named after it; one this machine doesn't have is
+replaced by the directory of the namespace's newest session.
 
 Connections go over [tailcat](https://github.com/tailscale/tailcat). They start through Tailscale's
 public relays, which see when you connect but not what you send, and go direct when the network

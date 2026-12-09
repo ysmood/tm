@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/ysmood/tm/pkg/proto"
 )
@@ -189,7 +190,7 @@ func (s *Server) narrow(op string, a *proto.Args, scope string) error {
 
 		return s.sessionInScope(scope, a.Target.ID)
 	case proto.OpSessionsPropose:
-		a.NS, a.Cwd = scope, s.remoteCwd(scope)
+		a.NS, a.Cwd = scope, s.remoteCwd(scope, a.Cwd)
 
 		return nil
 	case proto.OpSessionsCreate:
@@ -200,16 +201,15 @@ func (s *Server) narrow(op string, a *proto.Args, scope string) error {
 }
 
 // narrowCreate fills in a session created from another machine. Its shell
-// starts in the directory of the namespace's most recently created session — or
-// the home directory — with this server's environment and shell: the caller's
-// own belong to a different machine. The name, unless given, is proposed from
-// that directory.
+// starts in the directory the caller picked (see remoteCwd), with this server's
+// environment and shell: the caller's own belong to a different machine. The
+// name, unless given, is proposed from that directory.
 func (s *Server) narrowCreate(a *proto.Args, scope string) error {
 	if a.Create == nil {
 		return errors.New("create: no session")
 	}
 
-	req := proto.CreateSession{NS: scope, Name: a.Create.Name, Cwd: s.remoteCwd(scope)}
+	req := proto.CreateSession{NS: scope, Name: a.Create.Name, Cwd: s.remoteCwd(scope, a.Create.Cwd)}
 
 	if req.Name == "" {
 		name, err := s.core.ProposeName(scope, req.Cwd)
@@ -225,8 +225,15 @@ func (s *Server) narrowCreate(a *proto.Args, scope string) error {
 	return nil
 }
 
-// remoteCwd is where a session created from another machine starts.
-func (s *Server) remoteCwd(ns string) string {
+// remoteCwd is where a session created from another machine starts: picked,
+// the directory the caller picked from this machine's — when it is one here —
+// else that of the namespace's most recently created session, else the home
+// directory.
+func (s *Server) remoteCwd(ns, picked string) string {
+	if filepath.IsAbs(picked) && dirExists(picked) {
+		return filepath.Clean(picked)
+	}
+
 	if cwd := s.core.st.LastCwd(ns); cwd != "" {
 		return cwd
 	}

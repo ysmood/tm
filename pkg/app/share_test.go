@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -137,4 +138,56 @@ func TestShareNamespace(t *testing.T) {
 
 	tm.write(keyCtrlC)
 	tm.waitExit()
+}
+
+// A session made from another machine in a namespace shared with it starts in
+// the directory picked there — one of this machine's — and is named after it,
+// as a session made here is. A directory this machine doesn't have is left for
+// that of the namespace's last session.
+func TestRemoteSessionStartsInPickedDir(t *testing.T) {
+	a := setupTM(t)
+	opt := a.withRelay(t)
+
+	root, err := os.MkdirTemp("", "tmpick")
+	a.E(err)
+	a.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	root, err = filepath.EvalSymlinks(root)
+	a.E(err)
+
+	last, picked := filepath.Join(root, "last", "dir"), filepath.Join(root, "proj", "pkg")
+	a.E(os.MkdirAll(last, 0o700))
+	a.E(os.MkdirAll(picked, 0o700))
+
+	_, err = a.client().CreateSession(proto.CreateSession{ID: "prev", NS: a.ns, Name: "prev", Cwd: last})
+	a.E(err)
+
+	addr, err := a.client().ShareNamespace(a.ns)
+	a.E(err)
+
+	b := a.otherHome()
+	b.env = append(b.env, config.EnvDERPMapURL+"="+opt.DERPMapURL)
+	b.startServer()
+
+	c := b.client()
+	_, err = c.Connect(addr)
+	b.E(err)
+
+	// The first answer waits for the namespace's tunnel to come up.
+	var name string
+
+	b.True(gone(func() bool {
+		name, err = c.ProposeName(a.ns, filepath.Join(root, "missing"))
+
+		return err == nil
+	}))
+	b.Eq(name, "last/dir")
+
+	name, err = c.ProposeName(a.ns, picked)
+	b.E(err)
+	b.Eq(name, "proj/pkg")
+
+	sess, err := c.CreateSession(proto.CreateSession{NS: a.ns, Name: name, Cwd: picked})
+	b.E(err)
+	b.Eq(sess.Cwd, picked)
 }
