@@ -170,17 +170,20 @@ func copyNotice(plan tui.Copy, stat proto.CopyStat, err error) string {
 		return attach.CopyFailedNotice(plan.Name, reason)
 	}
 
-	where := "to " + plan.Dir + ", from " + plan.Host
-	if plan.Upload {
-		where = "to " + plan.Host + ":" + plan.Dir
-	}
-
+	// How much comes first: the line is cut to the terminal's width, and a
+	// long path or machine name must not cost it.
 	noun := " files, "
 	if stat.Files == 1 {
 		noun = " file, "
 	}
 
-	detail := where + " (" + strconv.Itoa(stat.Files) + noun + tui.HumanBytes(stat.Bytes) + ")"
+	detail := "(" + strconv.Itoa(stat.Files) + noun + tui.HumanBytes(stat.Bytes) + ") "
+
+	if plan.Upload {
+		detail += "to " + plan.Host + ":" + plan.Dir
+	} else {
+		detail += "from " + plan.Host + " to " + plan.Dir
+	}
 
 	if len(stat.Skipped) > 0 {
 		detail += ", left out: " + strings.Join(stat.Skipped, ", ")
