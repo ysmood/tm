@@ -294,6 +294,23 @@ to a half or a quarter of its size, so a slow link falls behind less. Nothing is
 compress it better: output leaves as soon as the link is free, and only what piled up behind a
 busy link is compressed together.
 
+A slow link is otherwise made up for where it shows:
+
+- A terminal says how much output it has shown, and is sent no more than 64 KiB ahead of that. What
+  a slow link can't carry yet waits with the session, which skips it once it is stale (see
+  Sessions), instead of in buffers along the way where nothing could: so the screen stays within
+  about half a second of the session, and Ctrl-C isn't stuck behind a flood. The other side of it
+  is that output crosses a distant link no faster than 64 KiB per round trip; a flood faster than
+  that is skipped to its end rather than shown line by line.
+- A session that has stopped answering says so: typing into one that stays silent for three
+  seconds puts `tm: no response for 3s` over the top right corner of the screen, counting, until
+  it answers again and the screen is painted afresh. (After 30 seconds of silence tm reconnects,
+  as it does when its server is lost.)
+- Attaching to a session on another machine takes one round trip before its screen starts to
+  arrive: the connection is dialed ahead of need, and the request goes out with the greeting.
+- `/history` on a session of another machine opens at once on the recent end of a long history,
+  at its bottom, while the whole of it is fetched behind: `:n` in the pager moves to it.
+
 ### The address
 
 `/share-namespace` shows the namespace's address; `/connect` on another machine takes it (line

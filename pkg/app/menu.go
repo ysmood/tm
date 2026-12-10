@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -419,6 +420,10 @@ func viewSessionHistory(api client.API, ns, id string) string {
 // everything that scrolled off the session's screen, then what the screen shows
 // now (see client.API.History).
 func viewHistory(api client.API, ns, id string) error {
+	if isRemote(api, ns) {
+		return viewRemoteHistory(api, ns, id)
+	}
+
 	hist, err := api.History(ns, id)
 	if err != nil {
 		return err
@@ -427,6 +432,100 @@ func viewHistory(api client.API, ns, id string) error {
 	defer func() { _ = hist.Close() }()
 
 	return page(hist)
+}
+
+// isRemote reports whether namespace ns lives on another machine.
+func isRemote(api client.API, ns string) bool {
+	list, _ := api.Namespaces()
+
+	for _, n := range list {
+		if n.ID == ns {
+			return n.IsRemote()
+		}
+	}
+
+	return false
+}
+
+// recentHistory is how much of a remote session's history is fetched before
+// the pager opens: a few thousand lines, which a slow link brings in a moment.
+const recentHistory = 256 << 10
+
+// historyPrompt is less's prompt over a remote session's history: on the
+// recent part it says how to reach the rest (":n", the next file), on the
+// whole it says so. In a less prompt "?x" asks whether there is a next file,
+// and ":" and "." are its else and end, so the ":" meant as text is escaped.
+const historyPrompt = `-Ps?xrecent history - \:n for all of it:all history.`
+
+// viewRemoteHistory pages the history of a session on another machine, whose
+// whole log may take a slow link a long while. It fetches the recent end
+// first and opens the pager at its bottom — where the session is now, and what
+// one usually came to read — while the whole history is fetched behind it, as
+// the pager's next file. A history short enough to arrive whole is paged as a
+// local one is.
+func viewRemoteHistory(api client.API, ns, id string) error {
+	recent, partial, err := api.HistoryTail(ns, id, recentHistory)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = recent.Close() }()
+
+	if !partial {
+		return page(recent)
+	}
+
+	// The pager needs files to move between. They hold what the session
+	// printed, so they are the user's alone and gone once the pager is.
+	dir, err := os.MkdirTemp("", "tm-history-")
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	recentPath, allPath := filepath.Join(dir, "recent"), filepath.Join(dir, "all")
+
+	if err := saveTo(recentPath, recent); err != nil {
+		return err
+	}
+
+	all, err := api.History(ns, id)
+	if err != nil {
+		return pageFiles("+G", recentPath)
+	}
+
+	fetched := make(chan struct{})
+
+	go func() {
+		defer close(fetched)
+
+		_ = saveTo(allPath, all)
+	}()
+
+	// Closing the stream stops the fetch, if the pager is left before it ends.
+	defer func() {
+		_ = all.Close()
+
+		<-fetched
+	}()
+
+	return pageFiles("+G", historyPrompt, recentPath, allPath)
+}
+
+// saveTo writes r to a new file at path, readable by the user alone.
+func saveTo(path string, r io.Reader) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+
+	_, err = io.Copy(f, r)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+
+	return err
 }
 
 // page shows r in less, connected to the terminal, and returns once the user
@@ -441,6 +540,17 @@ func viewHistory(api client.API, ns, id string) error {
 func page(r io.Reader) error {
 	cmd := launch.Command("less", []string{"-R"}, nil)
 	cmd.Stdin = r
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	return cmd.Run()
+}
+
+// pageFiles is page for files, with the options and files in args: less reads
+// them itself, and moves between them.
+func pageFiles(args ...string) error {
+	cmd := launch.Command("less", append([]string{"-R"}, args...), nil)
+	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 

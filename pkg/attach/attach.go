@@ -151,6 +151,9 @@ type Options struct {
 	// OnSwitch, when set, is told each session a switch moves the relay to, so
 	// the caller knows which one the terminal is on when the relay stops.
 	OnSwitch func(ns, id string)
+
+	// stall is when a stream that stopped answering is said to be stalled.
+	stall stallTiming
 }
 
 // Outcome reports why the relay stopped, so the caller (app.Run) can decide what
@@ -266,23 +269,28 @@ type relay struct {
 	// stitch costs no allocation in steady state.
 	altScan []byte
 
-	mu   sync.Mutex
-	conn *proto.Conn // the session connection input is currently forwarded to
+	// outMu is held for each write to the terminal while a session is attached:
+	// its output and the stall label come from different goroutines.
+	outMu sync.Mutex
+
+	mu    sync.Mutex
+	conn  *proto.Conn // the session connection input is currently forwarded to
+	watch *stallWatch // that connection's watch for a stall
 }
 
-func (r *relay) setConn(c *proto.Conn) {
+func (r *relay) setConn(c *proto.Conn, w *stallWatch) {
 	r.mu.Lock()
-	r.conn = c
+	r.conn, r.watch = c, w
 	r.mu.Unlock()
 
 	r.readyOnce.Do(func() { close(r.ready) })
 }
 
-func (r *relay) curConn() *proto.Conn {
+func (r *relay) curConn() (*proto.Conn, *stallWatch) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return r.conn
+	return r.conn, r.watch
 }
 
 // runRelay drives the attach loop with explicit I/O endpoints so the relay can be
@@ -448,15 +456,18 @@ func (r *relay) session(
 
 	defer func() { _ = c.Close() }()
 
+	watch := newStallWatch(c, out, &r.outMu, opt.stall)
+	defer watch.close()
+
 	r.inner.Store(false) // the server says so again for this stream if need be
-	r.setConn(c)
+	r.setConn(c, watch)
 
 	stopResize := watchResize(c)
 	defer stopResize()
 
 	target := make(chan streamEnd, 1)
 
-	go func() { target <- r.pumpOutput(c, out) }()
+	go func() { target <- r.pumpOutput(c, out, watch) }()
 
 	select {
 	case <-ended:
@@ -544,7 +555,10 @@ func (r *relay) dialSession(dial Dialer, ns, id string, opt Options) (*proto.Con
 // stream apart is what lets the relay reconnect after a server crash instead of
 // dropping to the menu. While forwarding it tracks the alternate-screen state,
 // so leaving the session knows whether sending altScreenExit is needed.
-func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
+func (r *relay) pumpOutput(c *proto.Conn, out io.Writer, watch *stallWatch) streamEnd {
+	ack := newAcker(c)
+	defer ack.stop()
+
 	for {
 		mt, payload, err := c.Read()
 		if err != nil {
@@ -553,8 +567,20 @@ func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
 
 		switch mt {
 		case proto.MsgOutput:
+			// The stream is heard from again: a stall's label goes before the
+			// output it would sit in, and the screen it covered is asked for.
+			r.outMu.Lock()
+			cleared := watch.clear()
 			_, _ = out.Write(payload)
+			watch.wrote(payload)
+			r.outMu.Unlock()
+
+			if cleared {
+				_ = c.Write(proto.MsgRepaint, nil)
+			}
+
 			r.trackAlt(payload)
+			ack.shown(len(payload))
 		case proto.MsgSwitchTo:
 			if t, derr := proto.DecodeSwitchTarget(payload); derr == nil {
 				return streamEnd{switchTo: &t}
@@ -576,7 +602,10 @@ func (r *relay) pumpOutput(c *proto.Conn, out io.Writer) streamEnd {
 			// This terminal fell behind and missed output; a paint of the session's
 			// screen follows. Reset the terminal the way a switch does, so the paint
 			// lands on a clean one, and let the paint decide the alt screen again.
+			r.outMu.Lock()
 			_, _ = out.Write(SwitchReset)
+			watch.wrote(SwitchReset)
+			r.outMu.Unlock()
 
 			r.resetAlt()
 		}
@@ -711,8 +740,10 @@ func findMenuKey(data []byte) int {
 // sendInput forwards local input bytes to the current session connection,
 // dropping them when no session is attached yet.
 func (r *relay) sendInput(data []byte) {
-	if c := r.curConn(); c != nil {
+	if c, watch := r.curConn(); c != nil {
 		_ = c.Write(proto.MsgInput, data)
+
+		watch.typed()
 	}
 }
 

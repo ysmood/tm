@@ -142,7 +142,10 @@ func TestTunnelStreamCompresses(t *testing.T) {
 	g.E(err)
 	g.Cleanup(func() { _ = share.Close() })
 
-	type compressor interface{ Compress() error }
+	type compressor interface {
+		CompressWrites() error
+		CompressReads() error
+	}
 
 	accepted := make(chan bool, 1)
 

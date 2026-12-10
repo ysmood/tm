@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"net"
 	"sync/atomic"
 
 	"github.com/ysmood/tm/pkg/proto"
@@ -78,34 +79,67 @@ func (s *Server) forward(op string, a proto.Args) (res any, ok bool, err error) 
 }
 
 // openRemote opens a stream of the given kind to remote namespace r's server
-// and sends its opening frame, returning once the remote accepted it.
-func (s *Server) openRemote(r *remote, kind string, t proto.MsgType, payload []byte) (*proto.Conn, error) {
+// and sends its opening frame, returning once the remote accepted it. Over a
+// slow link each round trip shows, so it spends one where it could spend
+// three: the connection was dialed ahead (see remote.spare), and the opening
+// frame goes out behind the Hello without waiting for its answer. A stream
+// dialed ahead may have died since; one that fails before the remote server
+// answered is tried again on a new connection.
+//
+// It returns the stream and what the remote server's OK carried.
+func (s *Server) openRemote(r *remote, kind string, t proto.MsgType, payload []byte) (*proto.Conn, []byte, error) {
+	if nc := r.takeSpare(); nc != nil {
+		r.dialAhead()
+
+		rc, ok, err := openOn(nc, kind, t, payload)
+		if err == nil || answered(err) {
+			return rc, ok, err
+		}
+	}
+
 	nc, err := r.dialWith(s.topt)
 	if err != nil {
-		return nil, errors.New("namespace " + r.ns.Name + " can't be reached: " + err.Error())
+		return nil, nil, errors.New("namespace " + r.ns.Name + " can't be reached: " + err.Error())
 	}
 
+	r.dialAhead()
+
+	return openOn(nc, kind, t, payload)
+}
+
+// openOn opens a stream of the given kind on connection nc, with its opening
+// frame, returning it and what the other end's OK carried once it accepted the
+// stream. It closes nc on failure.
+func openOn(nc net.Conn, kind string, t proto.MsgType, payload []byte) (*proto.Conn, []byte, error) {
 	rc := proto.NewConn(nc)
 
-	if _, err := proto.Open(rc, proto.Hello{Proto: proto.Version, Kind: kind}, "remote server"); err != nil {
-		_ = rc.Close()
+	var ok []byte
 
-		return nil, err
+	_, err := proto.OpenWith(rc, proto.Hello{Proto: proto.Version, Kind: kind}, "remote server", t, payload)
+	if err == nil {
+		ok, err = proto.ReadReply(rc)
 	}
 
-	if err := rc.Write(t, payload); err != nil {
+	if err != nil {
 		_ = rc.Close()
 
-		return nil, err
+		return nil, nil, err
 	}
 
-	if err := proto.ReadOK(rc); err != nil {
-		_ = rc.Close()
+	return rc, ok, nil
+}
 
-		return nil, err
-	}
+// answered reports whether err is the other end's answer to a stream being
+// opened — a refusal, a Bye, another protocol — rather than the connection
+// failing under it.
+func answered(err error) bool {
+	var (
+		refused  *proto.RemoteError
+		bye      *proto.ByeError
+		mismatch *proto.MismatchError
+	)
 
-	return rc, nil
+	return errors.As(err, &refused) || errors.As(err, &bye) || errors.As(err, &mismatch)
 }
 
 // attachRemote relays an attach stream to a session of remote namespace r.
@@ -114,7 +148,7 @@ func (s *Server) openRemote(r *remote, kind string, t proto.MsgType, payload []b
 // loses is lost here too, so the relay reconnects; a Bye from the remote server
 // is passed on, except that its stopping is not this server's.
 func (s *Server) attachRemote(c *proto.Conn, r *remote, att proto.Attach) {
-	rc, err := s.openRemote(r, proto.KindAttach, proto.MsgAttach, att.Encode())
+	rc, _, err := s.openRemote(r, proto.KindAttach, proto.MsgAttach, att.Encode())
 	if err != nil {
 		_ = c.WriteString(proto.MsgError, err.Error())
 
@@ -189,8 +223,8 @@ func copyDetach(dst, src *proto.Conn, detached *atomic.Bool) {
 }
 
 // historyRemote relays a history stream from a session of remote namespace r.
-func (s *Server) historyRemote(c *proto.Conn, r *remote, ref proto.Ref) {
-	rc, err := s.openRemote(r, proto.KindHistory, proto.MsgHistory, ref.Encode())
+func (s *Server) historyRemote(c *proto.Conn, r *remote, req proto.HistoryReq) {
+	rc, ok, err := s.openRemote(r, proto.KindHistory, proto.MsgHistory, req.Encode())
 	if err != nil {
 		_ = c.WriteString(proto.MsgError, err.Error())
 
@@ -199,7 +233,7 @@ func (s *Server) historyRemote(c *proto.Conn, r *remote, ref proto.Ref) {
 
 	defer func() { _ = rc.Close() }()
 
-	if c.Write(proto.MsgOK, nil) != nil {
+	if c.Write(proto.MsgOK, ok) != nil {
 		return
 	}
 
@@ -210,28 +244,3 @@ func (s *Server) historyRemote(c *proto.Conn, r *remote, ref proto.Ref) {
 // when a tm in its session tried to switch it to a session outside the
 // namespace, which that terminal can't reach.
 var switchOutOfScope = []byte("\r\n\x1b[38;5;245m[tm can't switch out of a shared namespace]\x1b[0m\r\n")
-
-// copyScoped copies frames from a worker to a client that came in through
-// shared namespace scope, as copyFrames does, except that a switch to a session
-// outside the namespace becomes a notice: the client stays where it is.
-func copyScoped(dst, src *proto.Conn, scope string) (exited bool) {
-	for {
-		mt, payload, err := src.Read()
-		if err != nil {
-			return exited
-		}
-
-		switch mt {
-		case proto.MsgExit:
-			exited = true
-		case proto.MsgSwitchTo:
-			if t, err := proto.DecodeSwitchTarget(payload); err != nil || t.NS != scope {
-				mt, payload = proto.MsgOutput, switchOutOfScope
-			}
-		}
-
-		if dst.Write(mt, payload) != nil {
-			return exited
-		}
-	}
-}

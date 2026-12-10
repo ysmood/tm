@@ -28,6 +28,9 @@ const (
 	defaultCols = 80
 	defaultRows = 24
 	readBufSize = 32 * 1024
+
+	// attachSockBuf is the send buffer of an attached client's socket.
+	attachSockBuf = 16 << 10
 )
 
 // softReset is sent before a replay so the terminal starts from known state
@@ -275,6 +278,13 @@ func (w *Worker) handleConn(nc net.Conn) {
 	// each notices when the other is gone.
 	c.KeepAlive(proto.PingEvery, proto.PingTimeout)
 
+	// What a slow client can't take yet should wait in its queue, where it is
+	// timed and can be skipped (see client.output), not in the socket on the way
+	// to the server, which on Linux holds a couple of hundred kilobytes.
+	if b, ok := nc.(interface{ SetWriteBuffer(n int) error }); ok {
+		_ = b.SetWriteBuffer(attachSockBuf)
+	}
+
 	cl := w.register(c, att)
 
 	w.serveInput(cl)
@@ -519,6 +529,13 @@ func (w *Worker) serveInput(cl *client) {
 				w.activate(cl)
 				w.mu.Unlock()
 			}
+		case proto.MsgRepaint:
+			// The client drew over its screen (see proto.MsgRepaint): paint it
+			// again, the way a client that fell behind is caught up.
+			w.mu.Lock()
+			cl.resync = true
+			cl.wake.Signal()
+			w.mu.Unlock()
 		case proto.MsgDetach:
 			return
 		}

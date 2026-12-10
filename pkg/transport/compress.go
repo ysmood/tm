@@ -35,9 +35,10 @@ const (
 
 // stream is a tunnel stream that can compress what it carries. It starts out
 // plain, so the two ends can find out whether they speak the same protocol;
-// Compress turns it into two zstd streams, one each way, that last as long as
-// the connection — each frame is compressed against what was sent before it,
-// which is what makes a terminal's small, repetitive writes shrink.
+// CompressWrites and CompressReads turn it into two zstd streams, one each way,
+// that last as long as the connection — each frame is compressed against what
+// was sent before it, which is what makes a terminal's small, repetitive writes
+// shrink.
 //
 // A compressed write returns once its bytes are queued. One goroutine
 // compresses whatever is queued and sends it as a single block, so on an idle
@@ -72,15 +73,25 @@ func newStream(nc net.Conn) *stream {
 	return s
 }
 
-// Compress compresses the stream from here on, both ways. Both ends must call
-// it at the same point in the stream, with no read or write under way.
-func (s *stream) Compress() error {
-	// Both codecs work in the caller's goroutine and start none of their own.
+// CompressReads decompresses what the stream receives from here on. The other
+// end must start compressing at the same point in the stream, and no read may
+// be under way. The codec works in the reader's goroutine and starts none of
+// its own.
+func (s *stream) CompressReads() error {
 	dec, err := zstd.NewReader(s.Conn, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(maxWindow))
 	if err != nil {
 		return err
 	}
 
+	s.dec.CompareAndSwap(nil, dec)
+
+	return nil
+}
+
+// CompressWrites compresses what is written to the stream from here on. The
+// other end must start decompressing at the same point in the stream, and no
+// write may be under way.
+func (s *stream) CompressWrites() error {
 	out := &bytes.Buffer{}
 
 	// No checksum: it would only be written when the stream ends, which this
@@ -100,7 +111,6 @@ func (s *stream) Compress() error {
 	}
 
 	s.on = true
-	s.dec.Store(dec)
 
 	go s.send(enc, out)
 

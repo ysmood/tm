@@ -551,24 +551,36 @@ func (c *Client) Attach(ns, id string, att proto.Attach) (*proto.Conn, error) {
 
 // History opens a session's recorded history.
 func (c *Client) History(ns, id string) (io.ReadCloser, error) {
+	hist, _, err := c.HistoryTail(ns, id, 0)
+
+	return hist, err
+}
+
+// HistoryTail opens the recent end of a session's recorded history: the last
+// tail bytes of its log (all of it for 0), then what its screen shows. partial
+// reports that older history was left out.
+func (c *Client) HistoryTail(ns, id string, tail int) (hist io.ReadCloser, partial bool, err error) {
 	pc, _, err := c.open(proto.KindHistory)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	if err := pc.Write(proto.MsgHistory, proto.Ref{NS: ns, ID: id}.Encode()); err != nil {
+	req := proto.HistoryReq{NS: ns, ID: id, Tail: uint32(tail)}
+
+	if err := pc.Write(proto.MsgHistory, req.Encode()); err != nil {
 		_ = pc.Close()
 
-		return nil, err
+		return nil, false, err
 	}
 
-	if err := proto.ReadOK(pc); err != nil {
+	ok, err := proto.ReadReply(pc)
+	if err != nil {
 		_ = pc.Close()
 
-		return nil, err
+		return nil, false, err
 	}
 
-	return &frameReader{conn: pc}, nil
+	return &frameReader{conn: pc}, len(ok) > 0 && ok[0] == proto.HistoryPartial, nil
 }
 
 // frameReader reads the Output frames of a stream as one byte stream, ending

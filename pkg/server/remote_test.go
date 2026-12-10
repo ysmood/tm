@@ -3,6 +3,9 @@
 package server
 
 import (
+	"io"
+	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -221,4 +224,87 @@ func TestDroppedRemoteStaysDropped(t *testing.T) {
 	ts.Err(err)
 
 	ts.True(srv.remote(ns.ID) == nil)
+}
+
+// connected returns a server sharing a namespace with one session in it, whose
+// history is text, and a second server connected to the namespace.
+func connected(t *testing.T, text string) (a, b *shareEnv, ns string) {
+	a = setupShare(t)
+	b = a.second(t)
+
+	work := a.work()
+
+	addr, err := a.c.ShareNamespace(work.ID)
+	a.E(err)
+
+	a.E(a.st.SaveSession(store.Session{ID: "w1", Name: "w1", Namespace: work.ID}))
+	a.E(os.WriteFile(a.st.Paths().LogFile("w1"), []byte(text), 0o600))
+
+	_, err = b.c.Connect(addr)
+	b.E(err)
+
+	return a, b, work.ID
+}
+
+// spare waits for remote namespace ns to have a stream dialed ahead that
+// isn't old, and returns it.
+func (e *shareEnv) spare(ns string, old net.Conn) net.Conn {
+	e.Helper()
+
+	var nc net.Conn
+
+	e.eventually("a stream is dialed ahead", func() bool {
+		_, _ = e.c.Sessions(ns) // using the namespace is what has one dialed
+
+		e.srv.mu.Lock()
+		r := e.srv.remotes[ns]
+		e.srv.mu.Unlock()
+
+		if r == nil {
+			return false
+		}
+
+		r.mu.Lock()
+		nc = r.spare
+		r.mu.Unlock()
+
+		return nc != nil && nc != old
+	})
+
+	return nc
+}
+
+func (e *shareEnv) history(ns, id string) string {
+	e.Helper()
+
+	hist, err := e.c.History(ns, id)
+	e.E(err)
+
+	defer func() { _ = hist.Close() }()
+
+	all, err := io.ReadAll(hist)
+	e.E(err)
+
+	return string(all)
+}
+
+// A stream to a remote namespace opens on a connection dialed ahead of it, and
+// has the next one dialed; one that died while it waited costs only a retry.
+func TestRemoteStreamUsesSpare(t *testing.T) {
+	_, b, ns := connected(t, "what the session printed\n")
+
+	first := b.spare(ns, nil)
+	b.Eq(b.history(ns, "w1"), "what the session printed\n")
+
+	second := b.spare(ns, first)
+
+	// The second dies before it is used: the stream is opened all the same.
+	b.E(second.Close())
+	b.Eq(b.history(ns, "w1"), "what the session printed\n")
+
+	b.spare(ns, second)
+
+	// A refusal is the remote server's answer, not a dead connection.
+	_, err := b.c.History(ns, "nope")
+	b.Err(err)
 }

@@ -87,7 +87,7 @@ const (
 	// Event.
 	MsgEvent
 	// MsgHistory opens a history stream: the session's log, then what its screen
-	// shows, as Output frames, then the stream closes. Payload is a Ref.
+	// shows, as Output frames, then the stream closes. Payload is a HistoryReq.
 	MsgHistory
 	// MsgResync tells an attached client its output fell behind and was dropped:
 	// it resets its terminal, and a paint of the session's screen follows. No
@@ -98,7 +98,45 @@ const (
 	// passes the menu key through to the session, so the menu that opens is the
 	// innermost tm's. The server sends it.
 	MsgInnerTM
+	// MsgAck is an attached client telling how much output it has shown: the
+	// total payload of the Output frames it has written to its terminal on this
+	// stream, as EncodeAck makes it. The session's server holds output back
+	// from a client that is Window behind, so what waits for a slow link waits
+	// with the worker, which can skip it, rather than in buffers along the way
+	// that nothing can reach. The server takes it; no worker sees it.
+	MsgAck
+	// MsgProbe is an attached client asking whether the way to the session's
+	// server is alive: that server sends it straight back, payload and all.
+	MsgProbe
+	// MsgRepaint asks the worker to paint the session's screen for this
+	// client again, as it does for one that fell behind (a Resync and a paint
+	// follow): the client drew over its screen and wants it back. No payload.
+	MsgRepaint
 )
+
+// Flow control of an attach stream (see MsgAck).
+const (
+	// Window is how much output a client may have been sent and not yet
+	// acknowledged before its server sends it no more. It also caps how fast
+	// output crosses a slow or distant link — a window per round trip — past
+	// which a flood is skipped rather than shown line by line.
+	Window = 64 << 10
+	// AckEvery is how much output a client shows between acknowledgements.
+	AckEvery = 8 << 10
+)
+
+// EncodeAck serializes the payload of a MsgAck frame: total, the output shown
+// so far.
+func EncodeAck(total uint64) []byte { return binary.BigEndian.AppendUint64(nil, total) }
+
+// DecodeAck parses a MsgAck payload.
+func DecodeAck(p []byte) (total uint64, ok bool) {
+	if len(p) < 8 {
+		return 0, false
+	}
+
+	return binary.BigEndian.Uint64(p), true
+}
 
 // Attach is the payload of a MsgAttach frame: the session to attach to (its
 // namespace and id) and the client's terminal size. Replay asks the worker to
@@ -364,12 +402,19 @@ func (c *Conn) Read() (MsgType, []byte, error) {
 	}
 }
 
-// compress compresses the stream from here on, when its connection can (a
-// stream between machines: see transport). Open and Accept call it once both
-// ends have agreed on the protocol, so the Hello and its answer stay plain and
-// a tm of another version can still be told so.
-func (c *Conn) compress() error {
-	z, ok := c.rw.(interface{ Compress() error })
+// compressor is a connection that can compress what it carries from some point
+// on, each way on its own: a stream between machines (see transport).
+type compressor interface {
+	CompressWrites() error
+	CompressReads() error
+}
+
+// compressWrites compresses what the stream sends from here on, when its
+// connection can, and compressReads what it receives. Open and Accept call
+// them around the Hello and its answer, which stay plain, so a tm of another
+// version can still be told so.
+func (c *Conn) compressWrites() error {
+	z, ok := c.rw.(compressor)
 	if !ok {
 		return nil
 	}
@@ -377,7 +422,16 @@ func (c *Conn) compress() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return z.Compress()
+	return z.CompressWrites()
+}
+
+func (c *Conn) compressReads() error {
+	z, ok := c.rw.(compressor)
+	if !ok {
+		return nil
+	}
+
+	return z.CompressReads()
 }
 
 // Close closes the underlying connection. It is safe to call more than once.
@@ -391,6 +445,9 @@ func (c *Conn) Close() error {
 
 	return err
 }
+
+// LastRead is when a frame last arrived on the connection, Pings included.
+func (c *Conn) LastRead() time.Time { return time.Unix(0, c.lastRead.Load()) }
 
 // Closed is closed once Close has been called.
 func (c *Conn) Closed() <-chan struct{} { return c.closed }

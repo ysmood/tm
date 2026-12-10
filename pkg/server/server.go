@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ysmood/tm/pkg/client"
@@ -538,10 +539,10 @@ func (s *Server) broadcast(ev proto.Event) {
 }
 
 // serveAttach routes an attach stream to its session's worker: it opens the
-// worker's side of the stream, then copies frames both ways, one at a time with
-// no buffering, so a slow client pushes back on the worker. A worker that goes
-// away without saying Exit took its session with it, so the client is told the
-// session exited.
+// worker's side of the stream, then copies frames both ways, holding output
+// back from a client that hasn't shown what it was sent (see window), so a slow
+// client pushes back on the worker. A worker that goes away without saying Exit
+// took its session with it, so the client is told the session exited.
 func (s *Server) serveAttach(c *proto.Conn, scope string) {
 	mt, payload, err := c.Read()
 	if err != nil {
@@ -597,21 +598,63 @@ func (s *Server) relayLocal(c, wc *proto.Conn, id, scope string) {
 	s.addTerm(id, c, scope)
 	defer s.dropTerm(id, c)
 
+	win, in := newWindow(), newInputQueue()
+
 	go func() {
-		s.copyInput(wc, c, id)
+		s.readInput(in, c, id, win)
+		in.close()
+		win.close()
+	}()
+
+	go func() {
+		writeInput(wc, in)
+		in.close()
+
 		_ = wc.Close()
 	}()
 
-	var exited bool
-	if scope != "" {
-		exited = copyScoped(c, wc, scope)
-	} else {
-		exited = copyFrames(c, wc)
-	}
-
-	if !exited && !s.isStopping() {
+	if !copyOutput(c, wc, scope, win) && !s.isStopping() {
 		_ = c.Write(proto.MsgExit, nil)
 	}
+}
+
+// copyOutput copies a worker's frames to its terminal, which came in through
+// scope, until either fails or the terminal is gone, reporting whether it
+// copied an Exit (the session ended). It takes no frame from the worker while
+// the terminal is a window behind, so the output a slow terminal can't take
+// yet waits with the worker, which skips it once it is stale. A terminal that
+// came in through a shared namespace stays in it: a switch to a session
+// outside becomes a notice.
+func copyOutput(dst, src *proto.Conn, scope string, win *window) (exited bool) {
+	for win.wait() {
+		mt, payload, err := src.Read()
+		if err != nil {
+			return exited
+		}
+
+		switch mt {
+		case proto.MsgExit:
+			exited = true
+		case proto.MsgSwitchTo:
+			if scope == "" {
+				break
+			}
+
+			if t, err := proto.DecodeSwitchTarget(payload); err != nil || t.NS != scope {
+				mt, payload = proto.MsgOutput, switchOutOfScope
+			}
+		}
+
+		if mt == proto.MsgOutput {
+			win.add(len(payload))
+		}
+
+		if dst.Write(mt, payload) != nil {
+			return exited
+		}
+	}
+
+	return exited
 }
 
 // copyFrames copies frames from src to dst until either fails, reporting
@@ -633,10 +676,14 @@ func copyFrames(dst, src *proto.Conn) (exited bool) {
 	}
 }
 
-// copyInput copies a terminal's frames to session id's worker, as copyFrames
-// does, noting when it types or resizes: the worker hands a switch to the
-// terminal that typed last, and reaches must know which one that is.
-func (s *Server) copyInput(dst, src *proto.Conn, id string) {
+// readInput reads a terminal's frames, queueing for session id's worker all
+// but the ones meant for this server: an acknowledgement opens the terminal's
+// window, and a probe is sent straight back. It notes when the terminal types
+// or resizes: the worker hands a switch to the terminal that typed last, and
+// reaches must know which one that is.
+func (s *Server) readInput(q *inputQueue, src *proto.Conn, id string, win *window) {
+	var probing atomic.Bool
+
 	for {
 		mt, payload, err := src.Read()
 		if err != nil {
@@ -644,13 +691,42 @@ func (s *Server) copyInput(dst, src *proto.Conn, id string) {
 		}
 
 		switch mt {
+		case proto.MsgAck:
+			if total, ok := proto.DecodeAck(payload); ok {
+				win.ack(total)
+			}
+
+			continue
+		case proto.MsgProbe:
+			// Not from here: the answer waits behind the output on its way to the
+			// terminal, and the input behind it must not.
+			if probing.CompareAndSwap(false, true) {
+				go func() {
+					_ = src.Write(proto.MsgProbe, payload)
+
+					probing.Store(false)
+				}()
+			}
+
+			continue
 		case proto.MsgInput:
 			s.noteTerm(id, src, true)
 		case proto.MsgResize:
 			s.noteTerm(id, src, false)
 		}
 
-		if dst.Write(mt, payload) != nil {
+		if !q.put(mt, payload) {
+			return
+		}
+	}
+}
+
+// writeInput hands the frames queued for a worker to it, until the queue ends
+// or the worker takes no more.
+func writeInput(dst *proto.Conn, q *inputQueue) {
+	for {
+		f, ok := q.get()
+		if !ok || dst.Write(f.t, f.p) != nil {
 			return
 		}
 	}
@@ -664,26 +740,26 @@ func (s *Server) serveHistory(c *proto.Conn, scope string) {
 		return
 	}
 
-	ref, err := proto.DecodeRef(payload)
+	req, err := proto.DecodeHistoryReq(payload)
 	if mt != proto.MsgHistory || err != nil {
 		_ = c.WriteString(proto.MsgError, "expected a history request")
 
 		return
 	}
 
-	if err := s.sessionInScope(scope, ref.ID); err != nil {
+	if err := s.sessionInScope(scope, req.ID); err != nil {
 		_ = c.WriteString(proto.MsgError, err.Error())
 
 		return
 	}
 
-	if r := s.remoteFor(scope, ref.NS); r != nil {
-		s.historyRemote(c, r, ref)
+	if r := s.remoteFor(scope, req.NS); r != nil {
+		s.historyRemote(c, r, req)
 
 		return
 	}
 
-	hist, err := s.core.History(ref.NS, ref.ID)
+	hist, partial, err := s.core.HistoryTail(req.NS, req.ID, int(req.Tail))
 	if err != nil {
 		_ = c.WriteString(proto.MsgError, err.Error())
 
@@ -692,7 +768,12 @@ func (s *Server) serveHistory(c *proto.Conn, scope string) {
 
 	defer func() { _ = hist.Close() }()
 
-	if c.Write(proto.MsgOK, nil) != nil {
+	var ok []byte
+	if partial {
+		ok = []byte{proto.HistoryPartial}
+	}
+
+	if c.Write(proto.MsgOK, ok) != nil {
 		return
 	}
 

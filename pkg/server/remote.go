@@ -59,6 +59,12 @@ type remote struct {
 	running  bool
 	attaches int
 	lastUse  time.Time
+	// spare is a stream dialed ahead of need, so the next attach or history
+	// doesn't wait a round trip for its connection: it is taken by openRemote,
+	// which has another dialed, and goes with the tunnel it was dialed through.
+	// sparing is set while one is being dialed.
+	spare   net.Conn
+	sparing bool
 	// gone is set once the address stopped working for good — rotated or
 	// unshared — so nothing retries it until /connect gives a new one, and
 	// once the namespace was dropped (see close).
@@ -143,6 +149,79 @@ func (s *Server) use(r *remote) {
 	if start {
 		go s.watchRemote(r)
 	}
+
+	r.dialAhead()
+}
+
+// dialAhead has a spare stream dialed, when the namespace is connected and has
+// none: the tunnel is up then, so the dial is one round trip and nothing more.
+func (r *remote) dialAhead() {
+	r.mu.Lock()
+	tun := r.tun
+	start := r.c != nil && tun != nil && r.spare == nil && !r.sparing && !r.gone
+
+	if start {
+		r.sparing = true
+	}
+	r.mu.Unlock()
+
+	if !start {
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteDialTimeout)
+		nc, err := tun.Dial(ctx)
+
+		cancel()
+
+		r.mu.Lock()
+		r.sparing = false
+
+		// Only for the tunnel it was dialed through, while that one is still
+		// connected: a stream of another's is dead.
+		if err == nil && r.tun == tun && r.c != nil && r.spare == nil {
+			r.spare, nc = nc, nil
+		}
+		r.mu.Unlock()
+
+		if nc != nil {
+			_ = nc.Close()
+		}
+	}()
+}
+
+// takeSpare returns the stream dialed ahead, or nil when there is none.
+func (r *remote) takeSpare() net.Conn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	nc := r.spare
+	r.spare = nil
+
+	return nc
+}
+
+// dropSpare closes the stream dialed ahead, if any: it can't be trusted to
+// reach the remote server any more.
+func (r *remote) dropSpare() {
+	if nc := r.takeSpare(); nc != nil {
+		_ = nc.Close()
+	}
+}
+
+// closeTunnel shuts the tunnel down, and with it the stream dialed ahead
+// through it. The caller holds r.mu.
+func (r *remote) closeTunnel() {
+	if r.spare != nil {
+		_ = r.spare.Close()
+		r.spare = nil
+	}
+
+	if r.tun != nil {
+		_ = r.tun.Close()
+		r.tun = nil
+	}
 }
 
 // dialWith opens a stream to the remote server. tailcat's client registers
@@ -184,10 +263,7 @@ func (r *remote) dialWith(opt transport.Options) (net.Conn, error) {
 	}
 
 	r.mu.Lock()
-	if r.tun != nil {
-		_ = r.tun.Close()
-		r.tun = nil
-	}
+	r.closeTunnel()
 	r.mu.Unlock()
 
 	return try()
@@ -307,11 +383,17 @@ func (s *Server) watchRemote(r *remote) {
 		r.c = c
 		r.mu.Unlock()
 
+		r.dialAhead()
+
 		stop := s.followRemote(r, c)
 
 		r.mu.Lock()
 		r.c = nil
 		r.mu.Unlock()
+
+		// The connection was lost, or is being let go: a stream dialed while
+		// it was up may be as dead.
+		r.dropSpare()
 
 		_ = c.Close()
 
@@ -350,10 +432,7 @@ func (s *Server) followRemote(r *remote, c *client.Client) (stop bool) {
 				s.setRemoteState(r, "")
 
 				r.mu.Lock()
-				if r.tun != nil {
-					_ = r.tun.Close()
-					r.tun = nil
-				}
+				r.closeTunnel()
 				r.mu.Unlock()
 
 				return true
@@ -671,10 +750,7 @@ func (r *remote) close() {
 		close(r.closed)
 	}
 
-	if r.tun != nil {
-		_ = r.tun.Close()
-		r.tun = nil
-	}
+	r.closeTunnel()
 }
 
 // Connect adds the namespace shared at addr, as a remote namespace: it reaches

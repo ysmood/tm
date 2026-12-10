@@ -93,4 +93,8 @@ type StreamAPI interface {
 	// History opens a session's recorded history: its log, then what its screen
 	// shows now.
 	History(ns, id string) (io.ReadCloser, error)
+	// HistoryTail opens the recent end of that history — the last tail bytes of
+	// the log, then the screen — for a session too far away to wait for all of
+	// it. partial reports that older history was left out.
+	HistoryTail(ns, id string, tail int) (hist io.ReadCloser, partial bool, err error)
 }

@@ -151,3 +151,35 @@ func TestSlowClientResyncs(t *testing.T) {
 
 	g.Eq(resyncs, 1)
 }
+
+// A client that drew over its screen asks for it again, and gets what one that
+// fell behind gets: a Resync, then a paint of the screen as it is.
+func TestClientAsksForRepaint(t *testing.T) {
+	g, _, addr := startWorker(t, "repaint")
+
+	a := attachClient(g, addr, 80, 24)
+	a.run(g, "echo SHOWN-$((6*7))", "SHOWN-42")
+
+	g.E(a.c.Write(proto.MsgRepaint, nil))
+
+	resynced := false
+	deadline := time.Now().Add(readTimeout)
+
+	var acc strings.Builder
+
+	for !resynced || !strings.Contains(acc.String(), "SHOWN-42") {
+		_ = a.nc.SetReadDeadline(deadline)
+
+		mt, payload, err := a.c.Read()
+		g.E(err)
+
+		switch mt {
+		case proto.MsgResync:
+			resynced = true
+
+			acc.Reset()
+		case proto.MsgOutput:
+			acc.Write(payload)
+		}
+	}
+}

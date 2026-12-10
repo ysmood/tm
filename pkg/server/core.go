@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"io"
@@ -538,13 +539,34 @@ func (c *Core) Attach(_, id string, att proto.Attach) (*proto.Conn, error) {
 // (every line that scrolled off the session's screen), followed by what the
 // screen shows now (see screenSnapshot), so a pager ends where the session is. A
 // session whose worker is gone has only its log.
-func (c *Core) History(_, id string) (io.ReadCloser, error) {
+func (c *Core) History(ns, id string) (io.ReadCloser, error) {
+	hist, _, err := c.HistoryTail(ns, id, 0)
+
+	return hist, err
+}
+
+// HistoryTail is History for the recent end of a long one: with tail set, only
+// the last tail bytes of the log are read, from the start of a line, and
+// partial says whether that left older history out.
+func (c *Core) HistoryTail(_, id string, tail int) (hist io.ReadCloser, partial bool, err error) {
 	log, err := os.Open(c.st.Paths().LogFile(id))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	return readCloser{io.MultiReader(log, bytes.NewReader(c.screenSnapshot(id))), log}, nil
+	var past io.Reader = log
+
+	if info, serr := log.Stat(); tail > 0 && serr == nil && info.Size() > int64(tail) {
+		if _, serr := log.Seek(-int64(tail), io.SeekEnd); serr == nil {
+			// From the start of a line: the one the cut landed in is dropped.
+			br := bufio.NewReader(log)
+			_, _ = br.ReadBytes('\n')
+
+			past, partial = br, true
+		}
+	}
+
+	return readCloser{io.MultiReader(past, bytes.NewReader(c.screenSnapshot(id))), log}, partial, nil
 }
 
 type readCloser struct {

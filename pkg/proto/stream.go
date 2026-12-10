@@ -13,8 +13,9 @@ import (
 // to each other.
 const (
 	// Version is the protocol a client and a server speak. 2 compresses the
-	// streams between machines once they are open (see Conn.compress).
-	Version = 2
+	// streams between machines once they are open (see compressor); 3 has an
+	// attached client acknowledge the output it shows (see MsgAck).
+	Version = 3
 	// WorkerVersion is the protocol a server and its session workers speak. It is
 	// separate so an upgrade that changes only the client↔server protocol can
 	// still take over the workers an older server started, shells and all.
@@ -127,6 +128,52 @@ func DecodeRef(p []byte) (Ref, error) {
 	return Ref{NS: ns, ID: id}, nil
 }
 
+// HistoryReq is the payload of a MsgHistory frame: the session whose history
+// is wanted, and how much of it. With Tail set, only the last Tail bytes of
+// the log are sent, from the start of a line, before what the screen shows:
+// the recent end of a long history, for a link too slow to wait for all of it.
+// The MsgOK that answers then carries HistoryPartial when the log is longer.
+type HistoryReq struct {
+	Ref
+
+	Tail uint32
+}
+
+// HistoryPartial is the payload of the MsgOK answering a HistoryReq whose Tail
+// left older history out.
+const HistoryPartial = 1
+
+// Encode serializes the HistoryReq payload: the Ref, then the tail when there
+// is one.
+func (h HistoryReq) Encode() []byte {
+	b := h.Ref.Encode()
+	if h.Tail > 0 {
+		b = binary.BigEndian.AppendUint32(b, h.Tail)
+	}
+
+	return b
+}
+
+// DecodeHistoryReq parses a HistoryReq payload.
+func DecodeHistoryReq(p []byte) (HistoryReq, error) {
+	ns, rest, err := cutString(p)
+	if err != nil {
+		return HistoryReq{}, err
+	}
+
+	id, rest, err := cutString(rest)
+	if err != nil {
+		return HistoryReq{}, err
+	}
+
+	h := HistoryReq{NS: ns, ID: id}
+	if len(rest) >= 4 {
+		h.Tail = binary.BigEndian.Uint32(rest)
+	}
+
+	return h, nil
+}
+
 // MismatchError is a Hello refused for speaking another protocol.
 type MismatchError struct {
 	// Ours and Theirs are the two protocol numbers; Peer names the other end.
@@ -171,8 +218,36 @@ const HelloTimeout = 10 * time.Second
 // comes back as a RemoteError, a protocol mismatch as a MismatchError, and a
 // Bye as a ByeError. peer names the other end in errors ("server", "worker").
 func Open(c *Conn, h Hello, peer string) (Welcome, error) {
+	return open(c, h, peer, nil)
+}
+
+// OpenWith is Open with the stream's opening request — a frame of type t
+// carrying payload — sent right behind the Hello, before the Welcome is back:
+// one round trip to open a stream and ask for what it is for, where Open and a
+// Write take two. An end that refuses the Hello never reads the request. The
+// request waits in the connection while the Welcome comes back, so it must be
+// one a socket's buffer holds: an attach, a history request.
+func OpenWith(c *Conn, h Hello, peer string, t MsgType, payload []byte) (Welcome, error) {
+	return open(c, h, peer, func() error { return c.Write(t, payload) })
+}
+
+// open is Open; request, when set, sends the stream's opening request behind
+// the Hello. The opener's writes are compressed from the Hello on — the other
+// end reads that far and then expects it — and its reads once the Welcome says
+// the other end went along.
+func open(c *Conn, h Hello, peer string, request func() error) (Welcome, error) {
 	if err := c.Write(MsgHello, h.Encode()); err != nil {
 		return Welcome{}, err
+	}
+
+	if request != nil {
+		if err := c.compressWrites(); err != nil {
+			return Welcome{}, err
+		}
+
+		if err := request(); err != nil {
+			return Welcome{}, err
+		}
 	}
 
 	if c.SetReadDeadline(time.Now().Add(HelloTimeout)) {
@@ -195,7 +270,13 @@ func Open(c *Conn, h Hello, peer string) (Welcome, error) {
 			return Welcome{}, &MismatchError{Ours: h.Proto, Theirs: w.Proto, Peer: peer}
 		}
 
-		return w, c.compress()
+		if request == nil {
+			if err := c.compressWrites(); err != nil {
+				return Welcome{}, err
+			}
+		}
+
+		return w, c.compressReads()
 	case MsgError:
 		return Welcome{}, &RemoteError{Msg: string(p)}
 	case MsgBye:
@@ -233,7 +314,11 @@ func Accept(c *Conn, version int, host string) (Hello, error) {
 		return Hello{}, &MismatchError{Ours: version, Theirs: h.Proto, Peer: "client"}
 	}
 
-	return h, c.compress()
+	if err := c.compressWrites(); err != nil {
+		return Hello{}, err
+	}
+
+	return h, c.compressReads()
 }
 
 // Refuse reads the Hello that opens a stream on c and answers it with a Bye
@@ -258,19 +343,26 @@ func Refuse(c *Conn, reason string) error {
 // ReadOK waits for the reply to a stream's opening request: MsgOK, or the
 // MsgError (as a RemoteError) or Bye (as a ByeError) that refused it.
 func ReadOK(c *Conn) error {
+	_, err := ReadReply(c)
+
+	return err
+}
+
+// ReadReply is ReadOK, returning what the MsgOK carried.
+func ReadReply(c *Conn) ([]byte, error) {
 	t, p, err := c.Read()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	switch t {
 	case MsgOK:
-		return nil
+		return p, nil
 	case MsgError:
-		return &RemoteError{Msg: string(p)}
+		return nil, &RemoteError{Msg: string(p)}
 	case MsgBye:
-		return &ByeError{Reason: string(p)}
+		return nil, &ByeError{Reason: string(p)}
 	}
 
-	return errors.New("proto: unexpected reply: " + strconv.Itoa(int(t)))
+	return nil, errors.New("proto: unexpected reply: " + strconv.Itoa(int(t)))
 }

@@ -141,8 +141,10 @@ func TestMismatchStaysPlain(t *testing.T) {
 func TestBacklogIsSentAsOneBatch(t *testing.T) {
 	g, a, b, w := streams(t)
 
-	g.E(a.Compress())
-	g.E(b.Compress())
+	g.E(a.CompressWrites())
+	g.E(a.CompressReads())
+	g.E(b.CompressWrites())
+	g.E(b.CompressReads())
 
 	const lines = 4000
 
@@ -191,8 +193,10 @@ func TestBacklogIsSentAsOneBatch(t *testing.T) {
 func TestCloseSendsWhatWasWritten(t *testing.T) {
 	g, a, b, _ := streams(t)
 
-	g.E(a.Compress())
-	g.E(b.Compress())
+	g.E(a.CompressWrites())
+	g.E(a.CompressReads())
+	g.E(b.CompressWrites())
+	g.E(b.CompressReads())
 
 	go func() {
 		_, _ = a.Write([]byte("bye"))
@@ -210,7 +214,8 @@ func TestCloseGivesUpOnAStalledPeer(t *testing.T) {
 	g, a, _, _ := streams(t)
 
 	a.drain = 20 * time.Millisecond
-	g.E(a.Compress())
+	g.E(a.CompressWrites())
+	g.E(a.CompressReads())
 
 	blocked := make(chan error, 1)
 
@@ -235,7 +240,8 @@ func TestCloseGivesUpOnAStalledPeer(t *testing.T) {
 func TestWriteReportsAFailedSend(t *testing.T) {
 	g, a, b, _ := streams(t)
 
-	g.E(a.Compress())
+	g.E(a.CompressWrites())
+	g.E(a.CompressReads())
 	g.E(b.Conn.Close())
 
 	_, err := a.Write([]byte("into the void"))
