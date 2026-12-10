@@ -613,7 +613,7 @@ func (tm *term) rename(name, suffix string) {
 	tm.mustFrom(prompt, renamePrompt)
 
 	tm.write(suffix + keyEnter)
-	tm.mustFrom(prompt, name+" → "+name+suffix)
+	tm.mustFrom(prompt, name+" -> "+name+suffix)
 }
 
 // killCurrent runs /kill-session from a menu open over the current session and

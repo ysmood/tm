@@ -74,8 +74,8 @@ func TestModelStatusPage(t *testing.T) {
 	g.True(m.quit)
 
 	v := m.Result().Page
-	g.Has(v, "tm — status")
-	g.Has(v, "3 running · 2 in default")
+	g.Has(v, "tm - status")
+	g.Has(v, "3 running, 2 in default")
 	g.Has(v, humanBytes(st.DiskUsage()))
 	g.Has(v, st.Paths().Home)
 	g.Has(v, "Sessions in default")
@@ -113,7 +113,7 @@ func TestModelStatusEmpty(t *testing.T) {
 	g := got.T(t)
 
 	v := openStatus(New(newAPI(newStore(g, t)))).Result().Page
-	g.Has(v, "0 running · 0 in default")
+	g.Has(v, "0 running, 0 in default")
 	g.Has(v, "none")
 }
 
@@ -175,8 +175,8 @@ func TestStatusNamespaces(t *testing.T) {
 	g := got.T(t)
 
 	g.Eq(remoteSummary(proto.StatusNamespace{Host: devbox, RTT: 12 * time.Millisecond, Path: "direct"}),
-		"on devbox · 12ms round trip · direct")
-	g.Eq(remoteSummary(proto.StatusNamespace{Host: devbox, State: "offline"}), "on devbox · offline")
+		"on devbox, 12ms round trip, direct")
+	g.Eq(remoteSummary(proto.StatusNamespace{Host: devbox, State: "offline"}), "on devbox, offline")
 
 	m := send(New(newAPI(statusStore(g, t))), wide)
 	m.stats.shared = []proto.StatusNamespace{{ID: nsWork, State: proto.StateStarting}}
@@ -185,9 +185,9 @@ func TestStatusNamespaces(t *testing.T) {
 	m.stats.serverStarted = time.Now().Add(-time.Hour)
 
 	v := m.viewStatus(time.Now())
-	g.Has(v, "pid 4242 · up 1h")
+	g.Has(v, "pid 4242, up 1h")
 	g.Has(v, "starting")
-	g.Has(v, "on devbox · relayed")
+	g.Has(v, "on devbox, relayed")
 }
 
 // On a narrow terminal a /help description wraps, its lines lined up under its
@@ -203,5 +203,5 @@ func TestHelpWraps(t *testing.T) {
 	}
 
 	// The end of a long description is there, on a line of its own, lined up.
-	g.Has(help, "│"+strings.Repeat(" ", 1+2+sectionKey)+"running, and tm starts it")
+	g.Has(help, "|"+strings.Repeat(" ", 1+2+sectionKey)+"running, and tm starts it")
 }

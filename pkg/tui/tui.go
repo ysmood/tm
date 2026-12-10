@@ -616,10 +616,9 @@ func (m *Model) menuItems() []pickerItem {
 			continue
 		}
 
-		item := pickerItem{
-			label: m.sessionLabel(s, names), text: names[s.ID], desc: m.sessionDir(s), payload: menuPayload{sess: s},
-			key: sessionKey(s.ID),
-		}
+		item := m.sessionRow(s, names)
+		item.payload = menuPayload{sess: s}
+
 		if s.Incompatible {
 			item.hint = incompatibleHint
 		}
@@ -674,22 +673,27 @@ func (m *Model) menuItems() []pickerItem {
 	return items
 }
 
-// sessionLabel is how a session reads as a list row: its label among the listed
+// sessionRow is how a session reads as a list row: its label among the listed
 // sessions (see client.SessionNames), carrying its namespace in the "*" (all
 // sessions) view where names from different namespaces sit side by side — one
-// on another machine marked ⇄, as in the header.
-func (m *Model) sessionLabel(s proto.Session, names map[string]string) string {
+// on another machine after its mark, as in the header (see remoteMark).
+func (m *Model) sessionRow(s proto.Session, names map[string]string) pickerItem {
 	name := names[s.ID]
+	it := pickerItem{label: name, text: name, desc: m.sessionDir(s), key: sessionKey(s.ID)}
+
 	if m.ns != proto.AllNamespaces {
-		return name
+		return it
 	}
 
 	ns := m.nsLabel(s.Namespace)
 	if n, ok := m.nsByID(s.Namespace); ok && n.IsRemote() {
-		ns = "⇄ " + ns
+		it.mark, it.markAt = markOf(n), len(name+"  (")
+		ns = it.mark.glyph() + " " + ns
 	}
 
-	return name + "  (" + ns + ")"
+	it.label = name + "  (" + ns + ")"
+
+	return it
 }
 
 // refreshCurrent relabels the session this menu is framed inside, which a rename
@@ -836,13 +840,9 @@ func (m *Model) showSessions(p pickPurpose) bool {
 	names := client.SessionNames(sessions)
 
 	for _, s := range sessions {
-		item := pickerItem{
-			label:   m.sessionLabel(s, names),
-			text:    names[s.ID],
-			desc:    m.sessionDir(s),
-			key:     sessionKey(s.ID),
-			payload: sessPayload{ns: s.Namespace, id: s.ID, name: s.Name, label: names[s.ID]},
-		}
+		item := m.sessionRow(s, names)
+		item.payload = sessPayload{ns: s.Namespace, id: s.ID, name: s.Name, label: names[s.ID]}
+
 		if s.ID == m.curSessionID {
 			item.hint = currentHint
 		}
@@ -883,7 +883,10 @@ func (m *Model) showNamespaces(p pickPurpose) {
 		}
 
 		label := m.nsLabel(n.ID)
-		item := pickerItem{label: label, key: nsKey(n.ID), payload: nsPayload{id: n.ID, label: label}, hint: nsHint(n)}
+		item := pickerItem{
+			label: label, key: nsKey(n.ID), payload: nsPayload{id: n.ID, label: label},
+			hint: nsHint(n), mark: markOf(n), markAt: -1,
+		}
 
 		if n.ID == m.ns {
 			item.hint = strings.TrimPrefix(item.hint+", "+currentHint, ", ")
@@ -1091,7 +1094,7 @@ func (m Model) Notices() []string { return m.notices }
 // terminal width so it occupies exactly one row, since that repositioning
 // counts rows and a wrapped line would throw the arithmetic off.
 func (m *Model) printNotice(line string) tea.Cmd {
-	notice := ansi.Truncate(line, max(1, m.width-1), "…")
+	notice := ansi.Truncate(line, max(1, m.width-1), ellipsis)
 	m.notices = append(m.notices, notice)
 
 	return tea.Println(notice)
@@ -1682,7 +1685,7 @@ func (m Model) connect(addr string) (tea.Model, tea.Cmd) {
 	}
 
 	m.connecting = true
-	m.status = "connecting…"
+	m.status = "connecting" + ellipsis
 	api := m.api
 
 	return m, func() tea.Msg {
@@ -1736,7 +1739,7 @@ func (m Model) renameNamespace(val string) (tea.Model, tea.Cmd) {
 	m.showMenu()
 
 	if m.nsLabel(m.pendingID) != m.pendingName {
-		m.status = "renamed namespace: " + m.pendingName + " → " + m.nsLabel(m.pendingID)
+		m.status = "renamed namespace: " + m.pendingName + " -> " + m.nsLabel(m.pendingID)
 	}
 
 	return m, nil
@@ -1791,31 +1794,31 @@ const maxHeaderName = 24
 
 // headerTitle is the text embedded in the top border of the query box: the
 // session (when nested), the active namespace, and any transient status note.
-// A remote namespace is marked with ⇄ before its name; its host is left to
-// /status and the choosers.
+// A remote namespace has its mark before its name (see remoteMark); its host
+// is left to /status and the choosers.
 func (m Model) headerTitle() string {
 	th := styles()
 
-	name, note := ansi.Truncate(m.nsLabel(m.ns), maxHeaderName, "…"), ""
+	name, note, mark := ansi.Truncate(m.nsLabel(m.ns), maxHeaderName, ellipsis), "", ""
 	if ns, ok := m.nsByID(m.ns); ok {
 		if ns.IsRemote() {
-			name = "⇄ " + name
+			mark = markOf(ns).render() + " "
 		}
 
 		note = nsNote(ns)
 	}
 
-	title := th.dim.Render("namespace: ") + th.item.Render(name)
+	title := th.dim.Render("namespace: ") + mark + th.item.Render(name)
 	if note != "" {
 		title += th.dim.Render(" (" + note + ")")
 	}
 
 	if m.curSession != "" {
-		title = th.dim.Render("session: ") + th.item.Render(m.curSession) + th.dim.Render(" · ") + title
+		title = th.dim.Render("session: ") + th.item.Render(m.curSession) + th.dim.Render(" | ") + title
 	}
 
 	if m.status != "" {
-		title += th.dim.Render(" · ") + th.status.Render(m.status)
+		title += th.dim.Render(" | ") + th.status.Render(m.status)
 	}
 
 	return title
@@ -1827,7 +1830,7 @@ func (m Model) headerTitle() string {
 // the inner area so the borders stay aligned (see padTrunc).
 func (m Model) box(title string, sections []string) string {
 	th := styles()
-	bd := lipgloss.RoundedBorder()
+	bd := lipgloss.ASCIIBorder()
 	contentW := m.width - boxChrome
 	left := th.box.Render(bd.Left)
 	right := th.box.Render(bd.Right)
@@ -1869,11 +1872,11 @@ func (m Model) box(title string, sections []string) string {
 // when it would not fit.
 func (m Model) topBorder(title string) string {
 	th := styles()
-	bd := lipgloss.RoundedBorder()
+	bd := lipgloss.ASCIIBorder()
 
-	left := bd.TopLeft + bd.Top                                              // "╭─"
+	left := bd.TopLeft + bd.Top                                              // "+-"
 	room := m.width - lipgloss.Width(left) - lipgloss.Width(bd.TopRight) - 2 // 2 = the spaces around the title
-	title = ansi.Truncate(title, max(0, room), "…")
+	title = ansi.Truncate(title, max(0, room), ellipsis)
 	label := " " + title + " "
 
 	fill := max(0, m.width-lipgloss.Width(left)-lipgloss.Width(label)-lipgloss.Width(bd.TopRight))
@@ -1903,7 +1906,7 @@ func (m Model) viewHelp() string {
 	section := func(title string, rows [][2]string) { m.writeSection(&b, title, rows) }
 
 	section("Keys", [][2]string{
-		{"↑/↓", "move the cursor (also Ctrl-P/N or Ctrl-K/J)"},
+		{"up/down", "move the cursor (also Ctrl-P/N or Ctrl-K/J)"},
 		{"Ctrl-H/L", "to the top or bottom of the page; again for the page before or after (also PgUp/PgDn)"},
 		{"type", "fuzzy-filter the list"},
 		{"/", "as the first letter: list only the commands"},
@@ -1913,7 +1916,7 @@ func (m Model) viewHelp() string {
 		{`Ctrl-\`, "open this menu from a session; detach back to the menu; at the top level: leave tm"},
 		{"Ctrl-T", "new session (from the main menu): pick where it starts, then name it"},
 		{"tab", "picking a directory (a new session's, a copy's): fill it in; again, or /, to enter it"},
-		{"↓/↑", "picking a directory: to the next or previous one, filled in " +
+		{"down/up", "picking a directory: to the next or previous one, filled in " +
 			"(also Ctrl-N/P, Ctrl-J/K)"},
 		{"Ctrl-G", "use namespace (from the main menu)"},
 		{"Ctrl-D", "like esc when the filter is empty (EOF)"},
@@ -1930,7 +1933,7 @@ func (m Model) viewHelp() string {
 		{"/new-session", "pick where a new session starts (a path browses), then name it and start it"},
 		{"/rename-session", "rename a session; it keeps running"},
 		{"/kill-session", "end a session's shell and delete it (the current one too)"},
-		{"/clear-history", "wipe a session's recorded scrollback (its log file) — e.g. leaked secrets"},
+		{"/clear-history", "wipe a session's recorded scrollback (its log file), e.g. leaked secrets"},
 		{"/history", "page a session's recorded scrollback in less (like git show)"},
 		{"/detach-session", "detach back to the menu; the session keeps running (shown inside a session)"},
 		{"/exit", "leave tm; every session keeps running"},
@@ -1954,7 +1957,7 @@ func (m Model) viewHelp() string {
 		{"repo", repo},
 	})
 
-	return m.box("tm — help", []string{strings.TrimRight(b.String(), "\n")})
+	return m.box("tm - help", []string{strings.TrimRight(b.String(), "\n")})
 }
 
 // buildInfo reports the module version and GitHub repo URL recorded in the
@@ -1996,6 +1999,7 @@ type theme struct {
 	session lipgloss.Style
 	item    lipgloss.Style
 	box     lipgloss.Style
+	online  lipgloss.Style
 }
 
 // styles builds the lipgloss styles once, on first render.
@@ -2015,5 +2019,7 @@ var styles = sync.OnceValue(func() theme {
 		session: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("10")),
 		item:    lipgloss.NewStyle().Foreground(lipgloss.Color("15")),
 		box:     lipgloss.NewStyle().Foreground(lipgloss.Color("240")),
+		// The green of a machine that is connected (see remoteMark).
+		online: lipgloss.NewStyle().Foreground(lipgloss.Color("10")),
 	}
 })

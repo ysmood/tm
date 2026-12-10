@@ -259,7 +259,7 @@ func TestMenuServiceStatus(t *testing.T) {
 
 	mark = tm.mark()
 	tm.write(keyEnter) // the cursor starts on status
-	tm.mustFrom(mark, "tm — service")
+	tm.mustFrom(mark, "tm - service")
 
 	screen := tm.waitScreen(func(v *vt) bool { return strings.Contains(v.visible(), "server   running") })
 	e.Has(screen.visible(), "service  not installed")

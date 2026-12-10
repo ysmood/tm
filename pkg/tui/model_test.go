@@ -1018,7 +1018,7 @@ func TestModelHelpPage(t *testing.T) {
 	g.True(m.quit)
 
 	p := m.Result().Page
-	g.Has(p, "tm — help")
+	g.Has(p, "tm - help")
 	g.Has(p, "/new-session")
 	g.False(strings.Contains(p, "press any key")) // less is quit with q
 }
@@ -1032,7 +1032,7 @@ func TestModelHOpensHelp(t *testing.T) {
 
 	m := send(typeStr(New(newAPI(st)), "h"), keyEnterMsg)
 	g.Eq(m.Result().Action, ActionPage)
-	g.Has(m.Result().Page, "tm — help")
+	g.Has(m.Result().Page, "tm - help")
 }
 
 // /use-namespace also creates: typing a name no namespace has yet surfaces a
@@ -1148,7 +1148,7 @@ func TestModelRenameNamespace(t *testing.T) {
 	m.input.SetValue("job")
 	m = send(m, keyEnterMsg)
 	g.Eq(m.mode, modePick)
-	g.Has(m.status, "work → job")
+	g.Has(m.status, "work -> job")
 
 	ns, err := st.GetNamespace(nsWork)
 	g.E(err)
@@ -1189,7 +1189,7 @@ func TestModelShareNamespace(t *testing.T) {
 	g.Has(out.String(), "\x1b[?1049h")
 	g.Has(out.String(), "Keep the address private")
 	g.Has(out.String(), "The window has closed") // the fake namespace lets no machine in
-	g.False(strings.Contains(out.String(), "│"))
+	g.False(strings.Contains(out.String(), "+-"))
 
 	ns, err := st.GetNamespace(nsDefault)
 	g.E(err)
@@ -1223,7 +1223,7 @@ func TestModelConnect(t *testing.T) {
 	next, cmd := typeStr(m, "addr").Update(keyEnterMsg)
 	m = next.(Model)
 	g.Eq(m.mode, modeInput)
-	g.Eq(m.status, "connecting…")
+	g.Eq(m.status, "connecting...")
 	g.NotNil(cmd)
 
 	m = send(m, cmd())
@@ -1331,24 +1331,70 @@ func TestModelHeaderKeepsStatusWithLongName(t *testing.T) {
 	g.False(strings.Contains(v, long))
 }
 
-// A remote namespace is marked with ⇄ before its name in the header, without
-// its host; its state still follows the name.
+// A remote namespace is marked before its name in the header, without its
+// host: a green "@" while its machine is connected, a dim one while the
+// connection comes up, and a dim "x" while it can't be reached. Its state
+// still follows the name.
 func TestModelHeaderRemoteNamespace(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
 	g.E(st.SaveNamespace(store.Namespace{ID: nsFar, Name: nsFar, Remote: &store.Remote{Host: devbox}}))
 
 	m := send(New(newAPI(st)).WithNamespace(nsFar), tea.WindowSizeMsg{Width: 80, Height: 24})
+	th := styles()
 
-	g.Eq(ansi.Strip(m.headerTitle()), "namespace: ⇄ far")
-
-	for i := range m.nsList {
-		if m.nsList[i].ID == nsFar {
-			m.nsList[i].State = "offline"
+	is := func(state string) {
+		for i := range m.nsList {
+			if m.nsList[i].ID == nsFar {
+				m.nsList[i].State = state
+			}
 		}
 	}
 
-	g.Eq(ansi.Strip(m.headerTitle()), "namespace: ⇄ far (offline)")
+	g.Eq(ansi.Strip(m.headerTitle()), "namespace: @ far")
+	g.Has(m.headerTitle(), th.online.Render("@"))
+
+	is(proto.StateConnecting)
+	g.Eq(ansi.Strip(m.headerTitle()), "namespace: @ far (connecting)")
+	g.Has(m.headerTitle(), th.dim.Render("@"))
+
+	is(proto.StateOffline)
+	g.Eq(ansi.Strip(m.headerTitle()), "namespace: x far (offline)")
+	g.Has(m.headerTitle(), th.dim.Render("x"))
+}
+
+// The lists mark a namespace of another machine the same way: before its
+// machine's name in the namespace choosers, and before its name on a
+// session's row in the "*" view. The focused row is highlighted whole.
+func TestModelRowsMarkRemoteNamespace(t *testing.T) {
+	g := got.T(t)
+	st := newStore(g, t)
+	g.E(st.SaveNamespace(store.Namespace{ID: nsFar, Name: nsFar, Remote: &store.Remote{Host: devbox}}))
+	g.E(st.SaveSession(store.Session{ID: "r", Name: "remote", Namespace: nsFar}))
+	g.E(st.SaveSession(store.Session{ID: "w", Name: "zed", Namespace: nsFar}))
+
+	m := send(New(newAPI(st)).WithNamespace(proto.AllNamespaces), tea.WindowSizeMsg{Width: 80, Height: 24})
+	th := styles()
+
+	g.Eq(rows(m)[:2], []string{"remote  (@ far)", "zed  (@ far)"})
+
+	v := m.View().Content
+	g.Has(v, th.sel.Render("> remote  (@ far)"))
+	g.Has(v, th.item.Render("zed  (")+th.online.Render("@")+th.item.Render(" far)"))
+
+	for i := range m.nsList {
+		if m.nsList[i].ID == nsFar {
+			m.nsList[i].State = proto.StateOffline
+		}
+	}
+
+	m.pick.refresh(m.menuItems())
+	g.Has(m.View().Content, th.item.Render("zed  (")+th.dim.Render("x")+th.item.Render(" far)"))
+
+	// The chooser: the mark leads the machine's name, at the row's right.
+	m = send(m, ctrlKey('g'))
+	g.Has(ansi.Strip(m.View().Content), "@ "+devbox)
+	g.Has(m.View().Content, th.online.Render("@")+th.key.Render(" "+devbox))
 }
 
 // A query that starts with "/" — what every command does — lists only the

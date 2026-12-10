@@ -149,7 +149,7 @@ func (m Model) viewService() string {
 
 	lines := m.serviceLines
 	if m.serviceBusy {
-		lines = []string{"…"}
+		lines = []string{ellipsis}
 	}
 
 	for _, l := range lines {
@@ -157,5 +157,5 @@ func (m Model) viewService() string {
 		b.WriteString(ansi.Wrap(l, inner, ""))
 	}
 
-	return m.box("tm — service", []string{b.String()}) + "\n" + th.dim.Render("press any key to go back")
+	return m.box("tm - service", []string{b.String()}) + "\n" + th.dim.Render("press any key to go back")
 }

@@ -69,7 +69,7 @@ func (m *Model) showCopyWays() {
 			}
 
 			items = append(items, pickerItem{
-				label: label, hint: nsHint(n),
+				label: label, hint: nsHint(n), mark: markOf(n), markAt: -1,
 				payload: copyWay{ns: n.ID, host: n.Remote.Host, upload: upload},
 			})
 		}

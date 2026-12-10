@@ -116,7 +116,7 @@ func (m Model) viewUpgrade() string {
 	footer := "press any key to go back"
 
 	if m.upgradeBusy {
-		lines = []string{"Looking for a newer release, to install and restart tm with…"}
+		lines = []string{"Looking for a newer release, to install and restart tm with" + ellipsis}
 		footer = "the server restarts once it is installed; your sessions keep running"
 	}
 
@@ -130,5 +130,5 @@ func (m Model) viewUpgrade() string {
 		b.WriteString(ansi.Wrap(l, inner, ""))
 	}
 
-	return m.box("tm — upgrade", []string{b.String()}) + "\n" + th.dim.Render(footer)
+	return m.box("tm - upgrade", []string{b.String()}) + "\n" + th.dim.Render(footer)
 }

@@ -30,7 +30,7 @@ func TestRenameSessionNoticePersists(t *testing.T) {
 	// which now lists the session under its new name.
 	screen := tm.screen().screen()
 	tm.Desc("the notice must survive the menu's redraws: %q", screen).
-		True(strings.Contains(screen, "[tm renamed session aaa → aaa-zzz]"))
+		True(strings.Contains(screen, "[tm renamed session aaa -> aaa-zzz]"))
 	tm.Desc("the menu must be back, not torn down: %q", screen).
 		True(strings.Contains(screen, renameRow))
 
@@ -43,7 +43,7 @@ func TestRenameSessionNoticePersists(t *testing.T) {
 	visible := tm.screen().visible()
 
 	tm.Desc("the notice must outlive the picker: %q", visible).
-		True(strings.Contains(visible, "[tm renamed session aaa → aaa-zzz]"))
+		True(strings.Contains(visible, "[tm renamed session aaa -> aaa-zzz]"))
 	tm.Desc("the picker must be erased: %q", visible).
 		False(strings.Contains(visible, renameRow))
 }
@@ -82,7 +82,7 @@ func TestRenameFromSessionKeepsCursor(t *testing.T) {
 	// before that lands the command wherever the cursor happens to be mid-move —
 	// and then for the resumed session to stop redrawing (the re-attach resizes its
 	// PTY, and the shell repaints its prompt on the SIGWINCH that brings).
-	tm.resumeAfterNotice("aaa-zzz → aaa-zzz-yyy")
+	tm.resumeAfterNotice("aaa-zzz -> aaa-zzz-yyy")
 	tm.quiet()
 
 	// Type another command; with the cursor restored correctly it lands on the
@@ -101,16 +101,16 @@ func TestRenameFromSessionKeepsCursor(t *testing.T) {
 	tm.Desc("the pre-rename output must survive: %q", screen).
 		True(strings.Contains(screen, "CURSOR-BASE-MARK"))
 	tm.Desc("the first rename notice must survive the resumed session's output: %q", screen).
-		True(strings.Contains(screen, "[tm renamed session aaa → aaa-zzz]"))
+		True(strings.Contains(screen, "[tm renamed session aaa -> aaa-zzz]"))
 	tm.Desc("the second rename notice must survive too: %q", screen).
-		True(strings.Contains(screen, "[tm renamed session aaa-zzz → aaa-zzz-yyy]"))
+		True(strings.Contains(screen, "[tm renamed session aaa-zzz -> aaa-zzz-yyy]"))
 
 	// The new command must land below everything, in order: base output, the two
 	// notices, then the new echo — i.e. the notices sit in the scrollback above the
 	// prompt, and the cursor was back on the prompt line.
 	base := strings.Index(screen, "echo CURSOR-BASE-MARK")
-	first := strings.Index(screen, "[tm renamed session aaa →")
-	second := strings.Index(screen, "[tm renamed session aaa-zzz →")
+	first := strings.Index(screen, "[tm renamed session aaa ->")
+	second := strings.Index(screen, "[tm renamed session aaa-zzz ->")
 	after := strings.Index(screen, "echo CURSOR-AFTER-MARK")
 	tm.Desc("expected base < first < second < after, got %d %d %d %d in %q",
 		base, first, second, after, screen).

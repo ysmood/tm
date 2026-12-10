@@ -110,7 +110,7 @@ func (m Model) viewStatus(now time.Time) string {
 
 	running := strconv.Itoa(s.total) + " running"
 	if s.ns != proto.AllNamespaces {
-		running += " · " + strconv.Itoa(len(s.rows)) + " in " + s.nsLabel
+		running += ", " + strconv.Itoa(len(s.rows)) + " in " + s.nsLabel
 	}
 
 	overview := [][2]string{
@@ -124,7 +124,7 @@ func (m Model) viewStatus(now time.Time) string {
 	}
 
 	if s.serverPID > 0 {
-		server := "pid " + strconv.Itoa(s.serverPID) + " · up " + uptime(s.serverStarted, now)
+		server := "pid " + strconv.Itoa(s.serverPID) + ", up " + uptime(s.serverStarted, now)
 		overview = append(overview, [2]string{"server", server})
 	}
 
@@ -146,7 +146,7 @@ func (m Model) viewStatus(now time.Time) string {
 		b.WriteString(m.statusTable(now))
 	}
 
-	return m.box("tm — status", []string{b.String()})
+	return m.box("tm - status", []string{b.String()})
 }
 
 // statusTable lays the session rows out in aligned columns under a dim header:
@@ -358,5 +358,5 @@ func remoteSummary(n proto.StatusNamespace) string {
 		parts = append(parts, n.Path)
 	}
 
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, ", ")
 }

@@ -24,7 +24,7 @@ live in the server. Each session runs in its own background process, its *worker
 server crash nor an upgrade kills your shells:
 
 - `tm` starts the server when it isn't running, so there is nothing to set up.
-- If the server crashes, every attached `tm` prints `[tm reconnecting…]`, starts a new one and
+- If the server crashes, every attached `tm` prints `[tm reconnecting...]`, starts a new one and
   redraws its session where it was; a session's worker restarts it too, when no `tm` is around.
   The new server takes the running sessions over.
 - `tm server --stop` (or the menu's `/stop-server`) stops the server, and only the server: the
@@ -169,8 +169,8 @@ what the system has:
   and apart, when the connected namespaces of other machines have some:
   `[tm exited, 1 local, 2 remote sessions still running]`. A remote namespace is counted only
   while connected; leaving tm doesn't connect one to count it.
-- Every change a command makes is noted above the menu — `[tm renamed session <old> → <new>]`,
-  `[tm killed session <name>]`, … — the same way tm notes attaching, switching and detaching, so
+- Every change a command makes is noted above the menu — `[tm renamed session <old> -> <new>]`,
+  `[tm killed session <name>]`, ... — the same way tm notes attaching, switching and detaching, so
   it stays in your scrollback.
 - The menu renders inline, not on the alternate screen. Output that grows with its content —
   `/help`, `/status`, `/history` — opens in `less` instead, so a long page scrolls rather than
@@ -191,7 +191,7 @@ what the system has:
   instead, its last element fuzzy-matched against the names in the folder before it:
   `~/repos/crustdata/inf` finds `carbon-infra`. `Tab` completes as zsh does: it fills in the
   highlighted directory with a dim `/`, not confirmed yet, and pressed again confirms it, listing
-  what is inside; so does typing `/`. `↓`/`↑` (or `Ctrl-N`/`Ctrl-P`, `Ctrl-J`/`Ctrl-K`) move through the rows filling each in.
+  what is inside; so does typing `/`. `Down`/`Up` (or `Ctrl-N`/`Ctrl-P`, `Ctrl-J`/`Ctrl-K`) move through the rows filling each in.
   A session in a namespace on another machine starts there, and the picker works on that
   machine's directories the same way: its sessions' directories at once, then its home directory,
   those sessions were started in there lately and its zoxide's once it has said them, and a typed
@@ -229,7 +229,7 @@ what the system has:
   the screen you left however long the session has run, and a program in the middle of redrawing
   itself carries on from the right place. The rest of the history stays in the log file, where tm
   never has to stream it to your terminal.
-- If the session is inside a full-screen app (lazygit, vim, htop, …), attaching hands the terminal
+- If the session is inside a full-screen app (lazygit, vim, htop, ...), attaching hands the terminal
   back to it: the app's screen and modes are restored and the app is prompted to repaint, so you
   land back in its UI rather than on a mix of history and stale paint.
 - Picking a session while inside one switches to it instead of nesting — unless the terminal can't
@@ -249,7 +249,7 @@ screen — a small terminal emulator, fed the same output your terminal gets —
 in `std.log` only when it scrolls off the top of that screen, or when the screen is cleared (`clear`
 and `Ctrl-L` keep what was on screen, as tmux does). A program that redraws in place — a shell
 prompt, a progress bar, an inline UI like Claude Code repainting itself — changes the screen but
-adds nothing to the history, and a full-screen app (vim, htop, …) never does. Like a reflowing
+adds nothing to the history, and a full-screen app (vim, htop, ...) never does. Like a reflowing
 terminal, resizing re-wraps long lines to the new width, and a wrapped line is recorded as the one
 line it is. Hyperlinks (OSC 8) are kept with their text.
 
@@ -269,7 +269,7 @@ A namespace groups sessions; the menu shows only the current namespace's session
 
 - The default namespace is named after the machine (its hostname, e.g. `laptop`), and can't be
   dropped. The `*` namespace shows every session: this machine's, and those of the namespaces
-  connected from other machines, marked ⇄.
+  connected from other machines, marked `@`.
 - tm stays in the namespace you switched to: coming back from a session keeps it, and the next `tm`
   opens there again (`last-namespace`). `TM_NAMESPACE` overrides that, and new sessions land in it.
   It takes a name or the first few characters of an id — `TM_NAMESPACE=work tm` starts in `work`,
@@ -340,7 +340,9 @@ breaks a copy picked up are ignored).
 ### The connecting side
 
 A connected namespace is listed in `/use-namespace` with the machine it lives on, e.g.
-`devbox ⇄ devbox`, and its address is kept, in a file only you can read, until you drop it.
+`work  @ devbox`, and its address is kept, in a file only you can read, until you drop it. The `@`
+is green while that machine is connected, and a dim `x` stands in its place while it can't be
+reached; a namespace's name in the header, and in the `*` view, is marked the same way.
 
 - The server keeps one connection to each such namespace for every `tm` you open, so the menu shows
   its sessions at once and updates as they change.
@@ -407,7 +409,7 @@ mostly its history log, so this is where to look before reaching for `/clear-his
 [releases page](https://github.com/ysmood/tm/releases) in place of the `tm` you run — the file a
 symlink to it names — once its download matches the release's checksums and the new binary runs.
 Then it restarts the server from it and reopens the menu, now the new version's, which prints
-`[tm upgraded to v…]`. The sessions keep running, and every attached `tm` reconnects to its
+`[tm upgraded to v...]`. The sessions keep running, and every attached `tm` reconnects to its
 session — unless the new version changed how `tm` talks to its server, when it says so: run `tm`
 again there.
 

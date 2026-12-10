@@ -190,7 +190,7 @@ func TestMenuOpensOnLastUsedSession(t *testing.T) {
 }
 
 // cursorGlyph marks the menu's highlighted row.
-const cursorGlyph = "●"
+const cursorGlyph = ">"
 
 // menuOn is the menu last drawn on screen v, from its header down: the menus
 // and notices above it may name sessions it no longer lists.

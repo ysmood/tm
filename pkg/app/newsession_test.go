@@ -27,7 +27,7 @@ func TestNewSessionStartsInCurrentSessionDir(t *testing.T) {
 	mark := tm.menu()
 	tm.send(keyCtrlT)
 	tm.mustFrom(mark, dirPrompt)
-	tm.mustFrom(mark, "● "+dir) // on top, highlighted
+	tm.mustFrom(mark, "> "+dir) // on top, highlighted
 
 	mark = tm.mark()
 	tm.send(keyEnter) // the current session's directory -> the name prompt

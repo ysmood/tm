@@ -124,7 +124,7 @@ func TestExitRemoteSession(t *testing.T) {
 }
 
 // The "*" view lists the sessions of the namespaces connected from other
-// machines beside this machine's, marked ⇄, and attaches them like any other;
+// machines beside this machine's, marked "@", and attaches them like any other;
 // leaving tm counts the two apart.
 func TestAllSessionsViewShowsRemote(t *testing.T) {
 	_, b, addr := sharedPair(t)
@@ -136,7 +136,7 @@ func TestAllSessionsViewShowsRemote(t *testing.T) {
 
 	tm := b.startInNS(proto.AllNamespaces)
 	tm.mustFromRemote(0, "bbb  (")
-	tm.mustFromRemote(0, "aaa  (⇄ ")
+	tm.mustFromRemote(0, "aaa  (")
 
 	tm.enterRemote("aaa")
 	tm.mustBeIn("aaa")

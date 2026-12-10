@@ -361,7 +361,7 @@ func (m *Model) unlisted(state listState, q string) []pickerItem {
 	switch state {
 	case listAsking:
 		// Not a row to pick: what the path names is known in a moment.
-		return []pickerItem{{label: "…", desc: "asking " + m.where(), brief: true}}
+		return []pickerItem{{label: ellipsis, desc: "asking " + m.where(), brief: true}}
 	case listUnknown:
 		// A machine that can't be asked gets the path as typed, which it
 		// makes what it can of.

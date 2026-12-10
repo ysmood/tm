@@ -39,7 +39,7 @@ func copyItem(api client.API, plan tui.Copy, over string) {
 	// Said at once: counting what a large folder holds, and reaching the
 	// other machine, both come before the first byte.
 	line := &copyLine{name: plan.Name, width: width}
-	line.draw(attach.CopyingNotice(plan.Name, "…"))
+	line.draw(attach.CopyingNotice(plan.Name, "..."))
 
 	stat, err := runCopy(api, plan, line)
 
@@ -233,7 +233,7 @@ func (l *copyLine) progress(total int64) func(done int64) {
 // fit cuts text to one row of the terminal: the line is redrawn in place, and
 // moving it above a prompt counts rows, so it must never wrap.
 func (l *copyLine) fit(text string) string {
-	return ansi.Truncate(text, max(1, l.width-1), "…")
+	return ansi.Truncate(text, max(1, l.width-1), "...")
 }
 
 // draw redraws the line as text.

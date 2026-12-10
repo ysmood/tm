@@ -40,7 +40,7 @@ func (tm *term) enterRemote(name string) {
 }
 
 // useNamespace switches the open menu to the namespace called name, which the
-// menu's header then shows as label — with a ⇄ for one on another machine.
+// menu's header then shows as label — after an "@" for one on another machine.
 func (tm *term) useNamespace(name, label string) {
 	tm.Helper()
 
@@ -171,7 +171,7 @@ func TestNestAcrossMachines(t *testing.T) {
 
 	// z's namespace is outside the one x came in through: tm in yyy nests.
 	tm.innerTM()
-	tm.useNamespace("zeta", "⇄ zeta")
+	tm.useNamespace("zeta", "@ zeta")
 	tm.mustScreen("zz1")
 
 	mark := tm.mark()

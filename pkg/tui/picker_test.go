@@ -97,7 +97,7 @@ func TestPickerSessionDir(t *testing.T) {
 	m.showMenu()
 
 	row := func(m Model, name string) string {
-		return strings.TrimRight(ansi.Strip(rowOf(g, m.View().Content, name)), " │")
+		return strings.TrimRight(ansi.Strip(rowOf(g, m.View().Content, name)), " |")
 	}
 
 	// The column starts two cells past the longest name, "webserver".
@@ -130,7 +130,7 @@ func TestPickerSessionDir(t *testing.T) {
 	// Narrow: the path is cut from the left to the room the row has left.
 	n := send(m, tea.WindowSizeMsg{Width: minBoxWidth, Height: 24})
 	web := row(n, sessWeb)
-	g.Has(web, sessWeb+"  …")
+	g.Has(web, sessWeb+"  ...")
 	g.Has(web, "/web")
 	g.True(!strings.Contains(web, "~/repos/web"))
 	g.Lte(ansi.StringWidth(web), minBoxWidth)

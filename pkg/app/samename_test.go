@@ -50,7 +50,7 @@ func TestSameNameSessions(t *testing.T) {
 		Has(screen.visible(), killed)
 
 	// With its twin gone, the session left is plain "dup" again, header included.
-	header := sessionHint + " dup ·"
+	header := sessionHint + " dup |"
 	screen = tm.waitScreen(func(v *vt) bool { return strings.Contains(v.visible(), header) })
 	tm.Desc("the header must drop the id once the name is unique:\n%s", screen.visible()).
 		Has(screen.visible(), header)

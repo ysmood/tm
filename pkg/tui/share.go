@@ -251,8 +251,61 @@ func (m Model) nsByID(id string) (proto.Namespace, bool) {
 	return proto.Namespace{}, false
 }
 
+// remoteMark is the mark a namespace on another machine is shown with, before
+// its name or its machine's: "@", green while the machine is connected, and a
+// dim "x" in its place while it can't be reached. Until that is known — the
+// connection is coming up — the "@" is dim.
+type remoteMark int
+
+const (
+	// markNone: not a namespace on another machine.
+	markNone remoteMark = iota
+	markOnline
+	markConnecting
+	markOffline
+)
+
+// markOf is the mark of namespace n.
+func markOf(n proto.Namespace) remoteMark {
+	switch {
+	case !n.IsRemote():
+		return markNone
+	case n.State == "":
+		return markOnline
+	case n.State == proto.StateConnecting:
+		return markConnecting
+	default:
+		return markOffline
+	}
+}
+
+// glyph is the mark's character, "" for no mark.
+func (k remoteMark) glyph() string {
+	switch k {
+	case markOnline, markConnecting:
+		return "@"
+	case markOffline:
+		return "x"
+	case markNone:
+	}
+
+	return ""
+}
+
+// render is the mark in its color.
+func (k remoteMark) render() string {
+	th := styles()
+
+	if k == markOnline {
+		return th.online.Render(k.glyph())
+	}
+
+	return th.dim.Render(k.glyph())
+}
+
 // nsHint is what a namespace's row in the choosers says about it: the host a
-// remote one lives on, or that a local one is shared, and how it is doing.
+// remote one lives on, after its mark (see remoteMark), or that a local one
+// is shared, and how it is doing.
 func nsHint(n proto.Namespace) string {
 	note := nsNote(n)
 	if !n.IsRemote() {
@@ -260,10 +313,10 @@ func nsHint(n proto.Namespace) string {
 	}
 
 	if note == "" {
-		return "⇄ " + n.Remote.Host
+		return markOf(n).glyph() + " " + n.Remote.Host
 	}
 
-	return "⇄ " + n.Remote.Host + ", " + note
+	return markOf(n).glyph() + " " + n.Remote.Host + ", " + note
 }
 
 // nsNote is what the header says after a namespace's name: that a local one is

@@ -26,7 +26,7 @@ func TestStatusShowsSessions(t *testing.T) {
 
 	mark := tm.mark()
 	tm.write("status" + keyEnter) // fuzzy-filter to /status and run it
-	tm.mustFrom(mark, "tm — status")
+	tm.mustFrom(mark, "tm - status")
 
 	row := func(v *vt) string {
 		for ln := range strings.SplitSeq(v.visible(), "\n") {
@@ -42,7 +42,7 @@ func TestStatusShowsSessions(t *testing.T) {
 	def, err := e.st.GetNamespace(e.ns)
 	e.E(err)
 
-	running := "1 running · 1 in " + def.Name
+	running := "1 running, 1 in " + def.Name
 
 	screen := tm.waitScreen(func(v *vt) bool {
 		return strings.Contains(v.visible(), running) && row(v) != ""
@@ -72,7 +72,7 @@ func TestHelpOnShortTerminal(t *testing.T) {
 
 	mark := tm.mark()
 	tm.write("help" + keyEnter)
-	tm.mustFrom(mark, "tm — help")
+	tm.mustFrom(mark, "tm - help")
 	tm.mustFrom(mark, "fuzzy-filter the list") // the first section, Keys
 
 	mark = tm.mark()

@@ -81,7 +81,7 @@ func DetachedSessionNotice(name string) []byte { return notice("[tm detached ses
 // rename lands, so it is printed through Bubble Tea (which appends the line break
 // and keeps the line above the picker) rather than written to the terminal.
 func RenamedSessionNotice(old, name string) string {
-	return noticeLine("[tm renamed session ", old+" → "+name, "]")
+	return noticeLine("[tm renamed session ", old+" -> "+name, "]")
 }
 
 // KilledSessionNotice is shown after /kill-session ends session name. Like
@@ -127,7 +127,7 @@ func CopyingNotice(name, progress string) string {
 
 // ReconnectingNotice is shown when the relay lost its stream — the server
 // crashed — and is reconnecting to the same session.
-func ReconnectingNotice() []byte { return notice("[tm reconnecting…]", "", "") }
+func ReconnectingNotice() []byte { return notice("[tm reconnecting...]", "", "") }
 
 // ServerStoppedNotice is shown when tm leaves because its server was stopped on
 // purpose (`tm server --stop`).

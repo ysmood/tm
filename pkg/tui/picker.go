@@ -50,6 +50,11 @@ type pickerItem struct {
 	// pinned keeps the row on top of the list while nothing is typed, ahead of
 	// what was used recently: the directory picker's default.
 	pinned bool
+	// mark is set on a row about a namespace on another machine, whose mark
+	// (see remoteMark) is drawn in a color of its own: the character of the
+	// label at markAt, or — markAt negative — the one the hint starts with.
+	mark   remoteMark
+	markAt int
 }
 
 func (it pickerItem) matchText() string {
@@ -82,7 +87,7 @@ func (a listAdapter) FilterValue() string { return a.matchText() }
 
 // cursorGlyph marks the highlighted row. It and the trailing space are one cell
 // each, matching the two-space indent of unselected rows so labels stay aligned.
-const cursorGlyph = "●"
+const cursorGlyph = ">"
 
 // descGap separates a row's label from its desc, and minDesc is the fewest cells
 // a desc is worth truncating into — narrower than that it is dropped instead.
@@ -90,6 +95,10 @@ const (
 	descGap = "  "
 	minDesc = 4
 )
+
+// ellipsis stands for what was cut from text too long for its place, and for
+// something still under way: three dots, which any terminal's font has.
+const ellipsis = "..."
 
 // pickerDelegate renders one row: the cursor glyph plus the label when selected,
 // an indented label otherwise — /command rows in the command color and
@@ -123,7 +132,7 @@ func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Ite
 			style = th.cmd
 		}
 
-		row = "  " + style.Render(a.label)
+		row = "  " + a.withMark(a.label, a.markAt, style)
 	}
 
 	// The desc follows the label, dimmed like a secondary column on every row
@@ -151,17 +160,27 @@ func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Ite
 	// to the label. The list width matches the box's content width, so padding the
 	// row to it lands the hint on the right border.
 	if a.hint != "" {
-		hintStyle := th.key
-		if selected {
-			hintStyle = th.sel
+		hint := th.sel.Render(a.hint)
+		if !selected {
+			hint = a.withMark(a.hint, -a.markAt-1, th.key)
 		}
 
-		hint := hintStyle.Render(a.hint)
 		gap := max(1, m.Width()-lipgloss.Width(row)-lipgloss.Width(hint))
 		row += strings.Repeat(" ", gap) + hint
 	}
 
 	_, _ = io.WriteString(w, row)
+}
+
+// withMark draws text in style, the character at — the row's mark, when it
+// has one and at is within text — in the mark's own color. The focused row is
+// not drawn with it: that one is highlighted whole.
+func (it pickerItem) withMark(text string, at int, style lipgloss.Style) string {
+	if it.mark == markNone || at < 0 || at >= len(text) {
+		return style.Render(text)
+	}
+
+	return style.Render(text[:at]) + it.mark.render() + style.Render(text[at+1:])
 }
 
 // renderDesc draws the row's desc in room cells (see Render).
@@ -170,11 +189,11 @@ func (it pickerItem) renderDesc(room int) string {
 	desc := it.desc
 
 	if it.brief {
-		return th.dim.Render(ansi.Truncate(desc, room, "…"))
+		return th.dim.Render(ansi.Truncate(desc, room, ellipsis))
 	}
 
 	if over := lipgloss.Width(desc) - room; over > 0 {
-		desc = ansi.TruncateLeft(desc, over+1, "…")
+		desc = ansi.TruncateLeft(desc, over+len(ellipsis), ellipsis)
 	}
 
 	return th.desc.Render(desc)

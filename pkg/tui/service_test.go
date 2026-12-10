@@ -48,7 +48,7 @@ func pickedService(g got.G, m Model) Model {
 	m = next.(Model)
 	g.Eq(m.mode, modeService)
 	g.True(m.serviceBusy)
-	g.Has(m.View().Content, "…")
+	g.Has(m.View().Content, "...")
 	g.NotNil(cmd)
 
 	return send(m, cmd())
