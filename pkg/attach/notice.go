@@ -108,6 +108,23 @@ func KilledCurrentSessionNotice(name string) []byte {
 	return notice("[tm killed session ", name, "]")
 }
 
+// CopiedNotice is shown after /copy copied name: detail says where to and how
+// much. Like RenamedSessionNotice it is a string: the caller owns the line it
+// goes on, which showed the copy's progress until then.
+func CopiedNotice(name, detail string) string {
+	return noticeLine("[tm copied ", name, " "+detail+"]")
+}
+
+// CopyFailedNotice is shown when /copy could not copy name, with why.
+func CopyFailedNotice(name, reason string) string {
+	return noticeLine("[tm did not copy ", name, ": "+reason+"]")
+}
+
+// CopyingNotice is the line a /copy under way shows: how far it is with name.
+func CopyingNotice(name, progress string) string {
+	return noticeLine("[tm copying ", name, " "+progress+"]")
+}
+
 // ReconnectingNotice is shown when the relay lost its stream — the server
 // crashed — and is reconnecting to the same session.
 func ReconnectingNotice() []byte { return notice("[tm reconnecting…]", "", "") }

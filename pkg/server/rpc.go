@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/ysmood/tm/pkg/dirs"
 	"github.com/ysmood/tm/pkg/proto"
 )
 
@@ -119,11 +120,44 @@ func (s *Server) handle(c *proto.Conn, req proto.Request, scope string) (any, er
 		return true, nil
 	}
 
+	if res, ok, err := s.handleDirs(req.Op, a); ok {
+		return res, err
+	}
+
 	if res, ok, err := s.handleNamespaces(req.Op, a); ok {
 		return res, err
 	}
 
-	return s.handleSessions(req.Op, a)
+	res, err := s.handleSessions(req.Op, a)
+	s.noteCreated(scope, req.Op, a, err)
+
+	return res, err
+}
+
+// handleDirs carries out the requests about this machine's directories,
+// which another machine's directory picker makes, reporting ok=false for any
+// other.
+func (s *Server) handleDirs(op string, a proto.Args) (res any, ok bool, err error) {
+	switch op {
+	case proto.OpDirsKnown:
+		res, err = s.core.KnownDirs(a.NS)
+	case proto.OpDirsList:
+		res, err = s.core.ListDir(a.NS, a.Cwd)
+	default:
+		return nil, false, nil
+	}
+
+	return res, true, err
+}
+
+// noteCreated remembers where a session another machine started — one that
+// came in through scope — starts, once request op, which ended with err, has
+// started it: it says where that machine's user works here, and leads its
+// picker next time (see Core.KnownDirs).
+func (s *Server) noteCreated(scope, op string, a proto.Args, err error) {
+	if err == nil && scope != "" && op == proto.OpSessionsCreate && a.Create != nil {
+		_ = s.core.st.UseRecent(dirs.RecentKey(a.Create.Cwd))
+	}
 }
 
 // namespaces lists the namespaces a caller sees, with their state: every one
@@ -167,7 +201,7 @@ func (s *Server) narrow(op string, a *proto.Args, scope string) error {
 	switch op {
 	case proto.OpSubscribe, proto.OpSessionsReap, proto.OpNamespacesList:
 		return nil
-	case proto.OpStatus, proto.OpSessionsList:
+	case proto.OpStatus, proto.OpSessionsList, proto.OpDirsKnown, proto.OpDirsList:
 		a.NS = scope
 
 		return nil

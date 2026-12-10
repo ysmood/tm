@@ -112,6 +112,16 @@ const (
 	// client again, as it does for one that fell behind (a Resync and a paint
 	// follow): the client drew over its screen and wants it back. No payload.
 	MsgRepaint
+	// MsgCopy opens a copy stream (see copy.go). Payload is a JSON CopyReq.
+	MsgCopy
+	// MsgEntry starts the next file, folder or link of a copy, ending the file
+	// before it. Payload is a JSON CopyEntry.
+	MsgEntry
+	// MsgData carries bytes of the file the last MsgEntry started.
+	MsgData
+	// MsgDone ends what a copy sends. Payload is a JSON CopyStat of what was
+	// sent, which the receiving end checks against what arrived.
+	MsgDone
 )
 
 // Flow control of an attach stream (see MsgAck).
@@ -404,8 +414,11 @@ func (c *Conn) Read() (MsgType, []byte, error) {
 
 // compressor is a connection that can compress what it carries from some point
 // on, each way on its own: a stream between machines (see transport).
+//
+// bulk says the stream carries files rather than a terminal: what repeats in
+// them lies further back than a screenful, and the compressor looks that far.
 type compressor interface {
-	CompressWrites() error
+	CompressWrites(bulk bool) error
 	CompressReads() error
 }
 
@@ -413,7 +426,7 @@ type compressor interface {
 // connection can, and compressReads what it receives. Open and Accept call
 // them around the Hello and its answer, which stay plain, so a tm of another
 // version can still be told so.
-func (c *Conn) compressWrites() error {
+func (c *Conn) compressWrites(kind string) error {
 	z, ok := c.rw.(compressor)
 	if !ok {
 		return nil
@@ -422,7 +435,7 @@ func (c *Conn) compressWrites() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	return z.CompressWrites()
+	return z.CompressWrites(kind == KindCopy)
 }
 
 func (c *Conn) compressReads() error {

@@ -509,6 +509,21 @@ func (c *Client) Status(ns string) (proto.Status, error) {
 	return out, c.call(proto.OpStatus, proto.Args{NS: ns}, &out)
 }
 
+// KnownDirs is the directories the user of namespace ns's machine goes to
+// often.
+func (c *Client) KnownDirs(ns string) (proto.Dirs, error) {
+	var out proto.Dirs
+
+	return out, c.call(proto.OpDirsKnown, proto.Args{NS: ns}, &out)
+}
+
+// ListDir is what directory dir of namespace ns's machine holds.
+func (c *Client) ListDir(ns, dir string) (proto.DirList, error) {
+	var out proto.DirList
+
+	return out, c.call(proto.OpDirsList, proto.Args{NS: ns, Cwd: dir}, &out)
+}
+
 // RestartServer asks the server to restart, from its binary — a new one, after
 // an upgrade. Its workers, and their shells, keep running, and so does this
 // client: it reconnects.
@@ -581,6 +596,39 @@ func (c *Client) HistoryTail(ns, id string, tail int) (hist io.ReadCloser, parti
 	}
 
 	return &frameReader{conn: pc}, len(ok) > 0 && ok[0] == proto.HistoryPartial, nil
+}
+
+// Copy opens a copy stream to the machine of namespace req.NS, and returns it
+// once that machine accepted the copy, with what it said is to come: for a
+// download, what the item holds.
+func (c *Client) Copy(req proto.CopyReq) (*proto.Conn, proto.CopyStat, error) {
+	var stat proto.CopyStat
+
+	data, err := json.Marshal(req)
+	if err != nil {
+		return nil, stat, err
+	}
+
+	pc, _, err := c.open(proto.KindCopy)
+	if err != nil {
+		return nil, stat, err
+	}
+
+	if err = pc.Write(proto.MsgCopy, data); err == nil {
+		var ok []byte
+
+		if ok, err = proto.ReadReply(pc); err == nil && len(ok) > 0 {
+			err = json.Unmarshal(ok, &stat)
+		}
+	}
+
+	if err != nil {
+		_ = pc.Close()
+
+		return nil, stat, err
+	}
+
+	return pc, stat, nil
 }
 
 // frameReader reads the Output frames of a stream as one byte stream, ending

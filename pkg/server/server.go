@@ -475,6 +475,8 @@ func (s *Server) serveConn(nc net.Conn, scope string) {
 		s.serveAttach(c, scope)
 	case proto.KindHistory:
 		s.serveHistory(c, scope)
+	case proto.KindCopy:
+		s.serveCopy(c, scope)
 	default:
 		_ = c.WriteString(proto.MsgError, "unknown stream kind: "+h.Kind)
 	}
@@ -657,21 +659,12 @@ func copyOutput(dst, src *proto.Conn, scope string, win *window) (exited bool) {
 	return exited
 }
 
-// copyFrames copies frames from src to dst until either fails, reporting
-// whether it copied an Exit (the session ended).
-func copyFrames(dst, src *proto.Conn) (exited bool) {
+// copyFrames copies frames from src to dst until either fails.
+func copyFrames(dst, src *proto.Conn) {
 	for {
 		mt, payload, err := src.Read()
-		if err != nil {
-			return exited
-		}
-
-		if mt == proto.MsgExit {
-			exited = true
-		}
-
-		if dst.Write(mt, payload) != nil {
-			return exited
+		if err != nil || dst.Write(mt, payload) != nil {
+			return
 		}
 	}
 }

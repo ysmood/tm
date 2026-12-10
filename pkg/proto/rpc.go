@@ -71,6 +71,13 @@ const (
 	OpSessionsHold    = "sessions.hold"
 	OpSessionsRelease = "sessions.release"
 
+	// OpDirsKnown asks for the directories the user of namespace Args.NS's
+	// machine goes to often (a Dirs), and OpDirsList for what its directory
+	// Args.Cwd holds (a DirList): what the directory picker shows for a
+	// namespace on another machine.
+	OpDirsKnown = "dirs.known"
+	OpDirsList  = "dirs.list"
+
 	OpStatus        = "status"
 	OpServerStop    = "server.stop"
 	OpServerRestart = "server.restart"

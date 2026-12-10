@@ -269,8 +269,10 @@ func (m Model) writeSection(b *strings.Builder, title string, rows [][2]string) 
 	b.WriteString("\n")
 }
 
-// humanBytes renders a byte count the way the README talks about sizes, in
+// HumanBytes renders a byte count the way the README talks about sizes, in
 // binary units: "512 B", "4.0 KiB", "1.2 MiB".
+func HumanBytes(n int64) string { return humanBytes(n) }
+
 func humanBytes(n int64) string {
 	const unit = 1024
 

@@ -33,6 +33,9 @@ const (
 	KindHistory = "history"
 	// KindControl is a server's long-lived connection to one of its workers.
 	KindControl = "control"
+	// KindCopy carries one file or folder to or from another machine (see
+	// copy.go).
+	KindCopy = "copy"
 )
 
 // Reasons a Bye gives for closing a stream on purpose.
@@ -241,7 +244,7 @@ func open(c *Conn, h Hello, peer string, request func() error) (Welcome, error) 
 	}
 
 	if request != nil {
-		if err := c.compressWrites(); err != nil {
+		if err := c.compressWrites(h.Kind); err != nil {
 			return Welcome{}, err
 		}
 
@@ -271,7 +274,7 @@ func open(c *Conn, h Hello, peer string, request func() error) (Welcome, error) 
 		}
 
 		if request == nil {
-			if err := c.compressWrites(); err != nil {
+			if err := c.compressWrites(h.Kind); err != nil {
 				return Welcome{}, err
 			}
 		}
@@ -314,7 +317,7 @@ func Accept(c *Conn, version int, host string) (Hello, error) {
 		return Hello{}, &MismatchError{Ours: version, Theirs: h.Proto, Peer: "client"}
 	}
 
-	if err := c.compressWrites(); err != nil {
+	if err := c.compressWrites(h.Kind); err != nil {
 		return Hello{}, err
 	}
 

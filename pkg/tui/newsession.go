@@ -1,17 +1,17 @@
 package tui
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/sahilm/fuzzy"
 	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/dirs"
+	"github.com/ysmood/tm/pkg/proto"
 )
 
 // A new session is made in two steps: /new-session (Ctrl-T) first asks where
@@ -20,37 +20,16 @@ import (
 // directory and selected whole, so Enter takes it too, typing replaces it, and
 // the arrows keep it to edit. Esc on the name goes back to the directory.
 
-// dirPayload is the data attached to a row of the directory picker.
-type dirPayload struct{ path string }
+// dirPayload is the data attached to a row of the directory picker: the
+// directory, or — where the picker lists them — the file.
+type dirPayload struct {
+	path string
+	file bool
+}
 
 // dirKey names a directory among the rows used recently (see recentKey), so
 // the directories new sessions started in lead the picker next time.
-func dirKey(path string) string { return "dir:" + path }
-
-// maxDirRows caps how many rows the directory picker takes from a source that
-// can be long — a folder's entries, zoxide's database — so a huge one stays
-// quick to filter.
-const maxDirRows = 500
-
-// zoxideDirs is the directories zoxide knows, most used first, or none when
-// zoxide isn't installed.
-func zoxideDirs() []string {
-	if _, err := exec.LookPath("zoxide"); err != nil {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-
-	out, err := exec.CommandContext(ctx, "zoxide", "query", "--list").Output()
-	if err != nil {
-		return nil
-	}
-
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-
-	return lines[:min(len(lines), maxDirRows)]
-}
+func dirKey(path string) string { return dirs.RecentKey(path) }
 
 // WithDirHistory replaces where the directory picker learns the directories
 // the user goes to often, zoxide's database by default.
@@ -60,27 +39,66 @@ func (m Model) WithDirHistory(dirs func() []string) Model {
 	return m
 }
 
-// targetIsLocal reports whether a new session would start on this machine,
-// where the directory picker can look at the file system and what the user
-// visited; a remote namespace's sessions start on another one.
-func (m *Model) targetIsLocal() bool {
-	ns, ok := m.nsByID(m.targetNamespace())
+// The directory picker looks at one machine: this one, whose file system and
+// visited directories it reads itself, or — dirNS — the one a namespace lives
+// on, which it asks that machine's server about (see farDirs). It backs where
+// a new session starts, and what /copy copies and where to (see copy.go),
+// which lists files beside the directories (pickFiles).
 
-	return !ok || !ns.IsRemote()
+// dirPicking reports whether the picker open is a directory picker.
+func (m *Model) dirPicking() bool {
+	switch m.pickFor {
+	case pickNewSessionDir, pickCopySource, pickCopyDest:
+		return true
+	case pickMenu, pickRenameSession, pickKillSession, pickClearHistory, pickHistory, pickUseNamespace,
+		pickDropNamespace, pickRenameNamespace, pickShare, pickService, pickCopyWay, pickCopyOverwrite:
+	}
+
+	return false
 }
 
-// defaultDir is where a new session starts unless another directory is
-// picked: where the shell of the session this menu is open over is working
-// now, like tmux's new-window -c "#{pane_current_path}", or else where tm was
-// started. from says which, for the row's description.
+// remoteNS is ns when it is a namespace on another machine, else "".
+func (m *Model) remoteNS(ns string) string {
+	if n, ok := m.nsByID(ns); ok && n.IsRemote() {
+		return ns
+	}
+
+	return ""
+}
+
+// dirSessionsNS is the namespace whose sessions' directories the picker
+// lists: the one it looks at the machine of, else the one new sessions land
+// in — or, when that one is on another machine, this machine's default.
+func (m *Model) dirSessionsNS() string {
+	if m.dirNS != "" {
+		return m.dirNS
+	}
+
+	if ns := m.targetNamespace(); m.remoteNS(ns) == "" {
+		return ns
+	}
+
+	return m.defaultNamespace()
+}
+
+// defaultDir is the directory the picker opens on, which a new session starts
+// in unless another is picked: where the shell of the session this menu is
+// open over is working now, like tmux's new-window -c "#{pane_current_path}",
+// or else where tm was started. from says which, for the row's description.
+// Another machine has no directory tm was started in: there it is "" unless
+// the menu is open over one of its sessions.
 func (m *Model) defaultDir() (dir, from string) {
-	if m.curSessionID != "" && m.curSessionNS == m.targetNamespace() {
+	if m.curSessionID != "" && m.curSessionNS == m.dirSessionsNS() {
 		sessions, _ := m.api.Sessions(m.curSessionNS)
 		for _, s := range sessions {
 			if s.ID == m.curSessionID && s.Cwd != "" {
 				return s.Cwd, "current session"
 			}
 		}
+	}
+
+	if m.dirNS != "" {
+		return "", ""
 	}
 
 	if m.origin.Cwd == "" {
@@ -93,20 +111,28 @@ func (m *Model) defaultDir() (dir, from string) {
 }
 
 // showNewSessionDir opens the first step of /new-session: the directory
-// picker.
+// picker, on the machine the session starts on.
 func (m *Model) showNewSessionDir() {
+	m.dirNS, m.pickFiles = m.remoteNS(m.targetNamespace()), false
+	m.openDirPicker(pickNewSessionDir, "New session in: ")
+}
+
+// openDirPicker opens the directory picker for p, on the machine dirNS says.
+func (m *Model) openDirPicker(p pickPurpose, prompt string) {
 	m.mode = modePick
-	m.pickFor = pickNewSessionDir
+	m.pickFor = p
 	m.tabbing = false
+	m.far.retry()
 	m.pick.setItems(m.dirItems())
-	m.pick.input.Prompt = "New session in: "
+	m.pick.input.Prompt = prompt
 	m.pick.setSource(m.dirRows)
 }
 
 // dirItems is what the directory picker lists before anything is typed: the
 // default directory pinned on top, where tm was started, the directories the
-// target namespace's sessions are in, and — for a session on this machine —
-// the directories sessions were started in lately and zoxide's.
+// sessions are in, those sessions were started in lately and zoxide's. On
+// another machine the last two are that machine's, listed once it has said
+// them, after its home directory.
 func (m *Model) dirItems() []pickerItem {
 	l := dirList{m: m, at: map[string]int{}}
 
@@ -117,37 +143,59 @@ func (m *Model) dirItems() []pickerItem {
 		l.items[0].pinned = true
 	}
 
-	local := m.targetIsLocal()
-	if local {
+	if m.dirNS == "" {
 		l.add(m.origin.Cwd, "where tm started")
 	}
 
-	sessions, _ := m.api.Sessions(m.targetNamespace())
+	sessions, _ := m.api.Sessions(m.dirSessionsNS())
 	names := client.SessionNames(sessions)
 
 	for _, s := range sessions {
 		l.add(s.Cwd, sessionDesc+names[s.ID])
 	}
 
-	if local {
-		for _, key := range m.pick.recent {
-			if path, ok := strings.CutPrefix(key, dirKey("")); ok && isDir(path) {
-				l.add(path, "recent")
-			}
-		}
+	home, recent, often := m.knownDirs()
+	l.add(home, "home")
 
-		if m.dirHistory != nil {
-			for _, path := range m.dirHistory() {
-				if isDir(path) {
-					l.add(path, "zoxide")
-				}
-			}
-		}
+	for _, path := range recent {
+		l.add(path, "recent")
+	}
+
+	for _, path := range often {
+		l.add(path, "zoxide")
 	}
 
 	alignDescs(l.items)
 
 	return l.items
+}
+
+// knownDirs is the directories the user of the machine the picker looks at
+// goes to often: where sessions were started lately, and zoxide's. Another
+// machine's come with its home directory — on this one "~" is quicker — and
+// are none until it has said them (see farDirs).
+func (m *Model) knownDirs() (home string, recent, often []string) {
+	if m.dirNS != "" {
+		known := m.far.get(farAsk{ns: m.dirNS, known: true}).dirs
+
+		return known.Home, known.Recent, known.Often
+	}
+
+	for _, key := range m.pick.recent {
+		if path, ok := dirs.FromRecentKey(key); ok && dirs.IsDir(path) {
+			recent = append(recent, path)
+		}
+	}
+
+	if m.dirHistory != nil {
+		for _, path := range m.dirHistory() {
+			if dirs.IsDir(path) {
+				often = append(often, path)
+			}
+		}
+	}
+
+	return "", recent, often
 }
 
 // sessionDesc leads the description of a directory sessions are in, before
@@ -184,14 +232,24 @@ func (l *dirList) add(path, desc string) {
 
 // dirRow is the picker row for directory path, desc saying why it is listed.
 // Only a directory on this machine is remembered among those used lately: the
-// picker lists those only for a session started here.
+// picker lists those only for this machine. Where the picker lists files too,
+// a directory ends in "/", to read apart from them.
 func (m *Model) dirRow(path, desc string) pickerItem {
 	it := pickerItem{label: m.shortPath(path), desc: desc, brief: true, payload: dirPayload{path: path}}
-	if m.targetIsLocal() {
+	if m.dirNS == "" {
 		it.key = dirKey(path)
 	}
 
+	if m.pickFiles && !strings.HasSuffix(it.label, "/") {
+		it.label += "/"
+	}
+
 	return it
+}
+
+// fileRow is the picker row for file path.
+func (m *Model) fileRow(path string) pickerItem {
+	return pickerItem{label: m.shortPath(path), payload: dirPayload{path: path, file: true}}
 }
 
 // isPathQuery reports whether the picker's query is a path to browse — it
@@ -201,89 +259,212 @@ func isPathQuery(q string) bool {
 	return strings.HasPrefix(q, "/") || strings.HasPrefix(q, "~")
 }
 
-// dirRows lists, for a query that is a path (see isPathQuery), the directory
-// it names, when there is one, and the subdirectories of its parent its last
-// element matches (see subdirs) — what a shell would complete it to. "~" is
-// the home directory. A session on another machine can't be looked up here,
-// so the path is offered as typed. Any other query is left to the picker.
+// dirRows lists, for a query that is a path (see isPathQuery), what it names,
+// when there is such a thing, and what in its parent directory its last
+// element matches (see matching) — what a shell would complete it to. "~" is
+// the home directory. Any other query is left to the picker.
 func (m *Model) dirRows(q string, _ []pickerItem) ([]pickerItem, bool) {
 	if !isPathQuery(q) {
 		return nil, false
 	}
 
-	if !m.targetIsLocal() {
-		if !strings.HasPrefix(q, "/") {
-			return nil, true
-		}
-
-		return []pickerItem{m.dirRow(q, "")}, true
-	}
-
 	return m.browse(q), true
 }
 
-// browse is dirRows on this machine's file system.
+// How far the picker is with a directory it wants listed.
+type listState int
+
+const (
+	// listed: what the directory holds is known.
+	listed listState = iota
+	// listMissing: there is no such directory.
+	listMissing
+	// listAsking: another machine was asked, and has yet to answer.
+	listAsking
+	// listUnknown: another machine couldn't be asked, or couldn't say.
+	listUnknown
+)
+
+// listing is what the directory a typed path's head names holds, on the
+// machine the picker looks at.
+func (m *Model) listing(head string) (proto.DirList, listState) {
+	if m.dirNS == "" {
+		dir := m.expandPath(head)
+
+		l, err := dirs.ListAll(dir)
+		if err != nil {
+			return proto.DirList{Path: dir}, listMissing
+		}
+
+		return l, listed
+	}
+
+	// The other machine reads the path as typed, "~" and all; only the "/"
+	// that ends it goes, which is the root when it is all there is.
+	dir := strings.TrimRight(head, "/")
+	if dir == "" && head != "" {
+		dir = "/"
+	}
+
+	if dir == "" {
+		return proto.DirList{}, listUnknown
+	}
+
+	switch a := m.far.get(farAsk{ns: m.dirNS, dir: dir}); {
+	case !a.done:
+		return proto.DirList{}, listAsking
+	case a.err != nil:
+		return proto.DirList{}, listUnknown
+	default:
+		return a.list, listed
+	}
+}
+
+// browse is dirRows for a query that is a path.
 func (m *Model) browse(q string) []pickerItem {
-	full := m.expandPath(q)
-
 	// Split as typed, before the path is cleaned: "dir/." asks for dir's
-	// hidden directories, not for dir.
-	head, last := "", q
-	if i := strings.LastIndex(q, "/"); i >= 0 {
-		head, last = q[:i+1], q[i+1:]
+	// hidden entries, not for dir.
+	head, last := q, ""
+	if q != "~" {
+		head, last = "", q
+		if i := strings.LastIndex(q, "/"); i >= 0 {
+			head, last = q[:i+1], q[i+1:]
+		}
 	}
 
-	dir, prefix := m.expandPath(head), last
-	if last == "" || q == "~" {
-		dir, prefix = full, ""
+	l, state := m.listing(head)
+	if state != listed {
+		return m.unlisted(state, q)
 	}
 
-	var items []pickerItem
-	if last != "." && isDir(full) {
-		items = append(items, m.dirRow(full, ""))
-	}
+	// What the path names itself comes first.
+	items, named := m.named(l, last)
 
-	for _, name := range subdirs(dir, full, prefix) {
-		items = append(items, m.dirRow(filepath.Join(dir, name), ""))
+	for _, e := range matching(l, last, m.pickFiles) {
+		if named && e.name == last {
+			continue
+		}
+
+		if path := m.join(l.Path, e.name); e.file {
+			items = append(items, m.fileRow(path))
+		} else {
+			items = append(items, m.dirRow(path, ""))
+		}
 	}
 
 	return items
 }
 
-// subdirs is the names of dir's subdirectories that prefix, the last element
-// typed, matches, best first, leaving out full, the typed directory itself.
-// prefix is fuzzy-matched: "inf" finds carbon-infra. Hidden ones are left out unless
-// it starts with a ".".
-func subdirs(dir, full, prefix string) []string {
-	var names []string
-
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, ".") && !strings.HasPrefix(prefix, ".") {
-			continue
+// unlisted is the rows for path q while what its directory holds isn't
+// listed, state saying why not.
+func (m *Model) unlisted(state listState, q string) []pickerItem {
+	switch state {
+	case listAsking:
+		// Not a row to pick: what the path names is known in a moment.
+		return []pickerItem{{label: "…", desc: "asking " + m.where(), brief: true}}
+	case listUnknown:
+		// A machine that can't be asked gets the path as typed, which it
+		// makes what it can of.
+		if strings.HasPrefix(q, "/") {
+			return []pickerItem{m.dirRow(q, "")}
 		}
+	case listMissing, listed:
+	}
 
-		path := filepath.Join(dir, name)
-		if path != full && (e.IsDir() || e.Type()&os.ModeSymlink != 0 && isDir(path)) {
-			names = append(names, name)
+	return nil
+}
+
+// named is the row for what a typed path names itself, when there is such a
+// thing: the directory l lists, for a path that ends there, or the entry of
+// it called last, the path's last element.
+func (m *Model) named(l proto.DirList, last string) ([]pickerItem, bool) {
+	switch full := m.join(l.Path, last); {
+	case last == "":
+		return []pickerItem{m.dirRow(l.Path, "")}, true
+	case last == ".":
+	case m.isDirIn(l, last):
+		return []pickerItem{m.dirRow(full, "")}, true
+	case m.pickFiles && slices.Contains(l.Files, last):
+		return []pickerItem{m.fileRow(full)}, true
+	}
+
+	return nil, false
+}
+
+// isDirIn reports whether name is a directory in the one l lists. On this
+// machine the file system is asked, so "..", which no listing holds, is one.
+func (m *Model) isDirIn(l proto.DirList, name string) bool {
+	if m.dirNS == "" {
+		return dirs.IsDir(filepath.Join(l.Path, name))
+	}
+
+	return slices.Contains(l.Dirs, name)
+}
+
+// join is the path of name in directory dir, on the machine the picker looks
+// at: another machine's paths are joined as they come, since its separator is
+// its own business.
+func (m *Model) join(dir, name string) string {
+	if m.dirNS == "" {
+		return filepath.Join(dir, name)
+	}
+
+	if strings.HasSuffix(dir, "/") || strings.HasSuffix(dir, `\`) {
+		return dir + name
+	}
+
+	return dir + "/" + name
+}
+
+// entry is one entry of a directory listed.
+type entry struct {
+	name string
+	file bool
+}
+
+// matching is the entries of the directory l lists that prefix, the last
+// element typed, matches, best first: its subdirectories, and with files its
+// files too. prefix is fuzzy-matched: "inf" finds carbon-infra. Hidden ones
+// are left out unless it starts with a ".".
+func matching(l proto.DirList, prefix string, files bool) []entry {
+	var (
+		all   []entry
+		names []string
+	)
+
+	add := func(list []string, file bool) {
+		for _, name := range list {
+			if strings.HasPrefix(name, ".") && !strings.HasPrefix(prefix, ".") {
+				continue
+			}
+
+			all, names = append(all, entry{name: name, file: file}), append(names, name)
 		}
+	}
+
+	add(l.Dirs, false)
+
+	if files {
+		add(l.Files, true)
 	}
 
 	if prefix != "" {
 		found := fuzzy.Find(prefix, names)
 
-		names = make([]string, len(found))
+		ranked := make([]entry, len(found))
 		for i, f := range found {
-			names[i] = f.Str
+			ranked[i] = all[f.Index]
 		}
+
+		all = ranked
 	}
 
-	return names[:min(len(names), maxDirRows)]
+	return all[:min(len(all), dirs.MaxRows)]
 }
 
-// expandPath turns a typed path into an absolute one: "~" is the home
-// directory, and a relative path — "" too — starts from the default directory.
+// expandPath turns a path typed for this machine into an absolute one: "~" is
+// the home directory, and a relative path — "" too — starts from the default
+// directory.
 func (m *Model) expandPath(q string) string {
 	switch {
 	case q == "~":
@@ -300,9 +481,15 @@ func (m *Model) expandPath(q string) string {
 }
 
 // shortPath is path with the home directory shown as "~", as the session
-// lists show directories.
+// lists show directories: this machine's, or that of the machine the picker
+// looks at, once it has said which it is.
 func (m *Model) shortPath(path string) string {
-	for _, home := range []string{m.home, m.realHome} {
+	homes, seps := []string{m.home, m.realHome}, string(filepath.Separator)
+	if m.dirNS != "" {
+		homes, seps = []string{m.far.peek(farAsk{ns: m.dirNS, known: true}).dirs.Home}, `/\`
+	}
+
+	for _, home := range homes {
 		if home == "" {
 			continue
 		}
@@ -311,18 +498,24 @@ func (m *Model) shortPath(path string) string {
 			return "~"
 		}
 
-		if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
-			return filepath.Join("~", rest)
+		for _, sep := range seps {
+			if rest, ok := strings.CutPrefix(path, home+string(sep)); ok {
+				return "~/" + filepath.ToSlash(rest)
+			}
 		}
 	}
 
 	return path
 }
 
-func isDir(path string) bool {
-	info, err := os.Stat(path)
+// where names the machine the picker looks at: "here", or the other
+// machine's name.
+func (m *Model) where() string {
+	if n, ok := m.nsByID(m.dirNS); ok && n.Remote != nil {
+		return n.Remote.Host
+	}
 
-	return err == nil && info.IsDir()
+	return "here"
 }
 
 // dirPickKey handles the keys the directory picker has of its own: Tab,
@@ -406,6 +599,15 @@ func (m *Model) fillDir() {
 		return
 	}
 
+	// A file has nothing inside to go on to: it is filled in whole.
+	if p.file {
+		m.tabbing = false
+		m.pick.input.SetValue(m.shortPath(p.path))
+		m.pick.input.CursorEnd()
+
+		return
+	}
+
 	m.tabbing = true
 	m.pick.input.SetValue(strings.TrimSuffix(m.shortPath(p.path), "/") + "/")
 	m.pick.input.CursorEnd()
@@ -434,7 +636,7 @@ func (m Model) dirInputView() string {
 // that directory and selected whole.
 func (m Model) selectNewSessionDir(payload any) (tea.Model, tea.Cmd) {
 	p, ok := payload.(dirPayload)
-	if !ok {
+	if !ok || p.path == "" {
 		return m, nil
 	}
 

@@ -42,6 +42,7 @@ Everything else is a command in the menu: type a few letters to fuzzy match it, 
 | `/drop-namespace`   | delete a namespace                                      |
 | `/share-namespace`  | share this namespace with another machine               |
 | `/connect`          | add a namespace another machine shared                  |
+| `/copy`             | copy a file or folder to or from another machine        |
 | `/status`           | sessions, disk use and the server                       |
 | `/service`          | start tm at login                                       |
 | `/stop-server`      | stop tm's server, sessions keep running                 |

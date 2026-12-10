@@ -254,6 +254,12 @@ func menuAction(api client.API, res tui.Result, cur menuState) (next menuState, 
 		}
 
 		return cur, true, false
+	case tui.ActionCopy:
+		// /copy copies with the menu out of the way, then reopens it with the
+		// same framing; what came of it stays in the scrollback.
+		copyItem(api, res.Copy, cur.curID)
+
+		return cur, true, false
 	}
 
 	return cur, false, false
@@ -742,6 +748,12 @@ func runInSession(api *client.Client, host string) error {
 		if perr := page(strings.NewReader(res.Page)); perr != nil {
 			fmt.Fprintln(os.Stderr, "tm: open the pager:", perr)
 		}
+	}
+
+	if res.Action == tui.ActionCopy {
+		// This inner tm is a command run in the session's shell: the copy's
+		// line is one of its output, as at the top level.
+		copyItem(api, res.Copy, "")
 	}
 
 	return nil

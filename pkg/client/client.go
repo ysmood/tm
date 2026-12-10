@@ -17,8 +17,20 @@ import (
 type API interface {
 	NamespaceAPI
 	SessionAPI
+	DirAPI
 	StreamAPI
 	ServerAPI
+}
+
+// DirAPI looks at the directories of the machine a namespace lives on, for
+// one on another machine: a client reads its own machine's itself.
+type DirAPI interface {
+	// KnownDirs is the directories the user of namespace ns's machine goes to
+	// often: where sessions were started there lately, and what zoxide knows.
+	KnownDirs(ns string) (proto.Dirs, error)
+	// ListDir is what directory dir of namespace ns's machine holds; "~" is
+	// the home directory there.
+	ListDir(ns, dir string) (proto.DirList, error)
 }
 
 // ServerAPI manages the server itself.
@@ -97,4 +109,8 @@ type StreamAPI interface {
 	// the log, then the screen — for a session too far away to wait for all of
 	// it. partial reports that older history was left out.
 	HistoryTail(ns, id string, tail int) (hist io.ReadCloser, partial bool, err error)
+	// Copy opens a copy stream to the machine of connected namespace req.NS
+	// (see proto.KindCopy), returning it once that machine accepted the copy:
+	// an upload is then sent on it and a download received (see transfer).
+	Copy(req proto.CopyReq) (*proto.Conn, proto.CopyStat, error)
 }

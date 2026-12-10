@@ -185,28 +185,157 @@ func TestNewSessionNameSelected(t *testing.T) {
 	g.Eq(send(back, tea.KeyPressMsg{Code: tea.KeyEscape}).pickFor, pickMenu)
 }
 
+// The directories of the other machine in these tests (see devboxDirs), and
+// a file there.
+const (
+	farHome  = "/home/far"
+	farSrv   = "/srv"
+	farData  = "/srv/data"
+	farJobs  = "/srv/jobs"
+	farSite  = "/srv/site"
+	farTodo  = "/srv/todo"
+	farTools = "/opt/tools"
+)
+
+// farMenu is a menu started in dir, knowing a namespace of another machine,
+// whose directories are as far says, with a session in farSite.
+func farMenu(g got.G, t *testing.T, dir string, far *farMachine) (Model, *[]proto.CreateSession) {
+	st := newStore(g, t)
+	g.E(st.SaveNamespace(store.Namespace{ID: nsFar, Name: nsFar, Remote: &store.Remote{Host: devbox}}))
+	g.E(st.SaveSession(store.Session{ID: "r", Name: "remote", Namespace: nsFar, Cwd: farSite}))
+
+	created := &[]proto.CreateSession{}
+	api := newAPI(st)
+	api.far = far
+	api.created = func(req proto.CreateSession) { *created = append(*created, req) }
+
+	m := New(api).WithOrigin(Origin{Cwd: dir}).WithDirHistory(func() []string { return []string{dir} })
+
+	return send(m, tea.WindowSizeMsg{Width: 400, Height: 40}), created
+}
+
+// step is send, returning what the menu then asks to have done in the
+// background too.
+func step(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.Update(msg)
+
+	return next.(Model), cmd
+}
+
+// sendFar is send, with what the menu then asks another machine for answered
+// and delivered, as Bubble Tea does in the background.
+func sendFar(m Model, msg tea.Msg) Model {
+	return deliver(step(m, msg))
+}
+
+func deliver(m Model, cmd tea.Cmd) Model {
+	if cmd == nil {
+		return m
+	}
+
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			m = deliver(m, c)
+		}
+	case farMsg:
+		m = sendFar(m, msg)
+	}
+
+	return m
+}
+
+func typeFar(m Model, s string) Model {
+	for _, r := range s {
+		m = sendFar(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+
+	return m
+}
+
+// devboxDirs is the directories of the other machine in these tests: farSrv
+// holds farData, farJobs, farSite and the file farTodo, and the home
+// directory holds code.
+func devboxDirs() *farMachine {
+	base := filepath.Base
+
+	return &farMachine{
+		known: proto.Dirs{Home: farHome, Recent: []string{farData}, Often: []string{farTools, farSite}},
+		lists: map[string]proto.DirList{
+			farSrv: {
+				Path: farSrv, Dirs: []string{".git", base(farData), base(farJobs), base(farSite)},
+				Files: []string{base(farTodo)},
+			},
+			"~": {Path: farHome, Dirs: []string{"code"}, Files: []string{".profile"}},
+		},
+	}
+}
+
 // A session in a namespace on another machine starts in a directory of that
-// machine: this one's file system, recent directories and zoxide are left
-// out, and a typed absolute path is taken as it is.
+// machine, picked as one of this machine is: its sessions' directories, then —
+// once it has said them — its home directory, where sessions were started
+// there lately and its zoxide's; this machine's are left out. A path browses
+// its file system.
 func TestNewSessionDirRemote(t *testing.T) {
 	g := got.T(t)
 	root := dirTree(t)
+	far := devboxDirs()
 
-	st := newStore(g, t)
-	g.E(st.SaveNamespace(store.Namespace{ID: nsFar, Name: nsFar, Remote: &store.Remote{Host: devbox}}))
-	g.E(st.SaveSession(store.Session{ID: "r", Name: "remote", Namespace: nsFar, Cwd: "/srv/app"}))
-
-	m, created := newSessionMenu(st, root, filepath.Join(root, "app"))
+	m, created := farMenu(g, t, root, far)
 	m = m.WithNamespace(nsFar).WithRecent([]string{dirKey(filepath.Join(root, "lib"))}, nil)
 
-	m = send(m, ctrlKey('t'))
-	g.Eq(rows(m), []string{root, "/srv/app"})
+	// What this machine knows is listed at once, the rest as it arrives.
+	m, asking := step(m, ctrlKey('t'))
+	g.Eq(rows(m), []string{farSite})
 
-	m = typeStr(m, "/srv/other")
-	g.Eq(rows(m), []string{"/srv/other"})
+	m = deliver(m, asking)
+	g.Eq(rows(m), []string{farSite, "~", farData, farTools})
+
+	// A directory is asked about once, and browsed from what came back.
+	m = typeFar(m, farSrv)
+
+	m, asking = step(m, tea.KeyPressMsg{Code: '/', Text: "/"})
+	g.Eq(rows(m), []string{"…"})
+
+	m = deliver(m, asking)
+	g.Eq(rows(m), []string{farSrv, farData, farJobs, farSite})
+
+	// The name is fuzzy-matched, as on this machine: "ob" is jobs.
+	m = typeFar(m, "ob")
+	g.Eq(rows(m), []string{farJobs})
+	g.Eq(far.asked, []string{"/", farSrv})
+
+	// "~" is the other machine's home directory, there and in what is shown.
+	m.pick.setQuery("")
+	m = typeFar(m, "~/")
+	g.Eq(rows(m), []string{"~", "~/code"})
+
+	m = sendFar(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	g.Eq(m.pick.input.Value(), "~/code/")
 
 	send(send(m, keyEnterMsg), keyEnterMsg)
-	g.Eq((*created)[0].Cwd, "/srv/other")
+	g.Eq((*created)[0].Cwd, farHome+"/code")
+}
+
+// A machine that can't say what a directory holds — an older tm, a directory
+// that isn't there — gets a typed absolute path as it is.
+func TestNewSessionDirRemoteUnknown(t *testing.T) {
+	g := got.T(t)
+
+	m, created := farMenu(g, t, dirTree(t), &farMachine{})
+	m = sendFar(m.WithNamespace(nsFar), ctrlKey('t'))
+	g.Eq(rows(m), []string{farSite})
+
+	// A "~" only that machine could make sense of.
+	m = typeFar(m, "~/code")
+	g.Len(rows(m), 0)
+
+	m.pick.setQuery("")
+	m = typeFar(m, farSrv+"/other")
+	g.Eq(rows(m), []string{farSrv + "/other"})
+
+	send(send(m, keyEnterMsg), keyEnterMsg)
+	g.Eq((*created)[0].Cwd, farSrv+"/other")
 }
 
 // Ctrl-N and Ctrl-P, and the arrows, step through the directories filling each in, the list

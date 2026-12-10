@@ -192,8 +192,13 @@ what the system has:
   `~/repos/crustdata/inf` finds `carbon-infra`. `Tab` completes as zsh does: it fills in the
   highlighted directory with a dim `/`, not confirmed yet, and pressed again confirms it, listing
   what is inside; so does typing `/`. `↓`/`↑` (or `Ctrl-N`/`Ctrl-P`, `Ctrl-J`/`Ctrl-K`) move through the rows filling each in.
-  A session in a namespace on another machine is offered only that machine's sessions'
-  directories, and a typed absolute path as it is.
+  A session in a namespace on another machine starts there, and the picker works on that
+  machine's directories the same way: its sessions' directories at once, then its home directory,
+  those sessions were started in there lately and its zoxide's once it has said them, and a typed
+  path browses its file system, `~` being its home directory. tm asks the other machine in the
+  background and keeps each answer while the menu is open, so a directory is asked about once and
+  typing never waits for the link. A machine that can't say — an older tm — is offered its
+  sessions' directories, and a typed absolute path as it is.
 - Then its name: the directory's last two path elements (`~/repos/ysmood/tm/pkg` is `tm/pkg`), or
   the current time, and selected whole: `Enter` takes it, typing replaces it, and the arrow keys
   keep it to edit. `Esc` goes back to the directory. Renaming only changes the label, the session keeps running.
@@ -283,7 +288,8 @@ A namespace groups sessions; the menu shows only the current namespace's session
 A shared namespace works in another machine's menu like one of its own: its sessions are listed,
 and attaching, creating, renaming and killing them all work. A session created from another machine
 starts in the directory picked there, and is named after it; one this machine doesn't have is
-replaced by the directory of the namespace's newest session.
+replaced by the directory of the namespace's newest session. That directory then leads the other
+machine's picker, among those sessions were started in lately.
 
 Connections go over [tailcat](https://github.com/tailscale/tailcat). They start through Tailscale's
 public relays, which see when you connect but not what you send, and go direct when the network
@@ -343,6 +349,32 @@ A connected namespace is listed in `/use-namespace` with the machine it lives on
   the new address. If the other machine didn't let this one in, `/connect` says so.
 - The `*` namespace lists their sessions beside this machine's, bringing up the connections it
   needs; an offline namespace adds none.
+
+### Copying files
+
+`/copy` copies one file or folder between this machine and the machine of a connected namespace,
+with no rsync or ssh on either. It is listed once a namespace of another machine is connected, and
+asks, a step at a time: to or from which machine, what — the directory picker, on the machine it
+is copied from, listing files beside the directories — and where to, a directory of the other.
+The menu then gives way to one line that says how far the copy is, and comes back when it is done;
+what was copied, or why it wasn't, stays in the scrollback. `Ctrl-C` stops a copy.
+
+- A folder arrives as it was: its files with their modes and times, its empty folders, and its
+  links as links, never followed. Who owns a file, and its extended attributes, are not kept, and
+  what a copy can't carry — a device, a socket, a pipe — is left out and named.
+- The copy is written under a temporary name beside where it goes, and moved into place once all
+  of it has arrived: one that fails, is stopped or is cut off leaves nothing behind. A file that
+  can't be read ends the copy. There is no resuming: a copy that failed starts over.
+- Something of that name there already is kept unless you say to replace it, and a folder is then
+  replaced whole, not merged into.
+- Only the machine that connected starts a copy, either way; the sharing machine can't read or
+  write the other's files. What arrives from another machine is not trusted to stay where it was
+  told to go: every path in it is checked, nothing is written outside the destination, and nothing
+  through a link.
+- A copy is its own stream, so a terminal attached to the same machine stays live beside it, but
+  they share the link: over a slow one, typing is slower while a large copy runs. What is copied
+  is compressed like everything else between machines — looking further back than a terminal's
+  stream does, since one file is often like the one before it.
 
 ### Reaching further
 

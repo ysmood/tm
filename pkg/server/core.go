@@ -16,6 +16,7 @@ import (
 	"uuid"
 
 	"github.com/ysmood/tm/pkg/config"
+	"github.com/ysmood/tm/pkg/dirs"
 	"github.com/ysmood/tm/pkg/lock"
 	"github.com/ysmood/tm/pkg/naming"
 	"github.com/ysmood/tm/pkg/proc"
@@ -33,11 +34,14 @@ type Core struct {
 	reapMu sync.Mutex
 	// onRestart, when set, is told the id of each session Reap restarted.
 	onRestart func(id string)
+	// often is the directories the user goes to often (see KnownDirs):
+	// zoxide's.
+	often func() []string
 }
 
 // NewCore builds a Core over st, starting session workers from exe.
 func NewCore(st *store.Store, exe string) *Core {
-	return &Core{st: st, exe: exe, host: sync.OnceValue(store.HostName)}
+	return &Core{st: st, exe: exe, host: sync.OnceValue(store.HostName), often: dirs.Zoxide}
 }
 
 // Store is the store the core keeps its records in.
@@ -125,6 +129,39 @@ func (c *Core) ProposeName(ns, cwd string) (string, error) {
 	}
 
 	return naming.Unique(base, taken), nil
+}
+
+// KnownDirs is the directories the user of this machine goes to often: where
+// sessions were started lately, and what zoxide knows. It is what the
+// directory picker of another machine lists for a namespace of this one.
+func (c *Core) KnownDirs(string) (proto.Dirs, error) {
+	home, _ := os.UserHomeDir()
+	out := proto.Dirs{Home: home}
+
+	for _, key := range c.st.Recent() {
+		if path, ok := dirs.FromRecentKey(key); ok && dirs.IsDir(path) {
+			out.Recent = append(out.Recent, path)
+		}
+	}
+
+	for _, path := range c.often() {
+		if dirs.IsDir(path) {
+			out.Often = append(out.Often, path)
+		}
+	}
+
+	return out, nil
+}
+
+// ListDir is what directory dir of this machine holds, "~" being the home
+// directory.
+func (c *Core) ListDir(_, dir string) (proto.DirList, error) {
+	path, err := dirs.Expand(dir)
+	if err != nil {
+		return proto.DirList{}, err
+	}
+
+	return dirs.List(path)
 }
 
 // CreateSession writes a new session record and starts its detached worker,

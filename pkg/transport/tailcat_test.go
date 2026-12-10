@@ -143,7 +143,7 @@ func TestTunnelStreamCompresses(t *testing.T) {
 	g.Cleanup(func() { _ = share.Close() })
 
 	type compressor interface {
-		CompressWrites() error
+		CompressWrites(bulk bool) error
 		CompressReads() error
 	}
 

@@ -190,4 +190,10 @@ func TestRemoteSessionStartsInPickedDir(t *testing.T) {
 	sess, err := c.CreateSession(proto.CreateSession{NS: a.ns, Name: name, Cwd: picked})
 	b.E(err)
 	b.Eq(sess.Cwd, picked)
+
+	// Where a session was started from another machine leads that machine's
+	// picker next time: it is among the directories this one says it knows.
+	known, err := c.KnownDirs(a.ns)
+	b.E(err)
+	b.Eq(known.Recent, []string{picked})
 }

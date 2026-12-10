@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/attach"
 	"github.com/ysmood/tm/pkg/client"
+	"github.com/ysmood/tm/pkg/dirs"
 	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/service"
 )
@@ -90,17 +91,23 @@ const (
 	// menu quits and app.Run runs less after it has torn down, then reopens the
 	// menu.
 	ActionPage
+	// ActionCopy is /copy: copy Result.Copy between this machine and another.
+	// A copy can take long, and says on the terminal how far it is, so, like
+	// the pagers, the menu quits and app.Run copies once it has torn down, then
+	// reopens the menu.
+	ActionCopy
 )
 
 // Result is the menu's outcome: what to do, and which session it applies to —
 // its namespace and id — or, for ActionUpgraded, the release now installed, or,
-// for ActionPage, the text to page.
+// for ActionPage, the text to page, or, for ActionCopy, what to copy.
 type Result struct {
 	Action  Action
 	NS      string
 	ID      string
 	Version string
 	Page    string
+	Copy    Copy
 }
 
 type cmdID int
@@ -118,6 +125,7 @@ const (
 	cmdRenameNamespace
 	cmdShareNamespace
 	cmdConnect
+	cmdCopy
 	cmdStatus
 	cmdService
 	cmdStopServer
@@ -155,6 +163,7 @@ var palette = []paletteCmd{
 	{cmdRenameNamespace, "/rename-namespace", "", "", "rename a namespace"},
 	{cmdShareNamespace, "/share-namespace", "", "", "share this namespace with another machine"},
 	{cmdConnect, "/connect", "", "", "add a namespace another machine shared"},
+	{cmdCopy, "/copy", "", "", "copy a file or folder to or from another machine"},
 	{cmdStatus, "/status", "", "", "sessions, disk use and the server"},
 	{cmdService, "/service", "", "", "start the server at login"},
 	{cmdStopServer, "/stop-server", "", "", "stop tm's server; sessions keep running"},
@@ -245,6 +254,10 @@ const (
 	pickShare
 	pickService
 	pickNewSessionDir
+	pickCopyWay
+	pickCopySource
+	pickCopyDest
+	pickCopyOverwrite
 )
 
 type inputPurpose int
@@ -312,6 +325,15 @@ type Model struct {
 	// tabbing is set while Tab steps through the directory picker's rows,
 	// which stay as they were when it started (see completeDir).
 	tabbing bool
+	// dirNS is the namespace whose machine the directory picker looks at, ""
+	// for this machine, and pickFiles is set while it lists files beside the
+	// directories. far is what it has heard of other machines' directories
+	// (see farDirs).
+	dirNS     string
+	pickFiles bool
+	far       *farDirs
+	// plan is the /copy being put together (see copy.go).
+	plan Copy
 
 	// pendingName is that session's (or namespace's) label as the rename prompt
 	// opened, kept so the notice printed afterwards can name both sides of the
@@ -384,7 +406,7 @@ const (
 func New(api client.API) Model {
 	m := Model{
 		api: api, input: newInput("> "), pick: newPicker(), clipboard: clipboard.ReadAll,
-		closed: make(chan struct{}), dirHistory: zoxideDirs,
+		closed: make(chan struct{}), dirHistory: dirs.Zoxide, far: newFarDirs(),
 	}
 	if sub, ok := api.(client.Subscriber); ok {
 		m.events = sub.Events()
@@ -612,6 +634,12 @@ func (m *Model) menuItems() []pickerItem {
 		// there is nothing to detach from, so the row is dropped and its Ctrl-\ key
 		// acts as /exit instead (see cmdForKey's caller), advertised on that row.
 		if c.id == cmdDetachSession && m.curSession == "" {
+			continue
+		}
+
+		// /copy is between this machine and another: with no namespace of
+		// another machine connected there is nowhere to copy to or from.
+		if c.id == cmdCopy && len(m.copyTargets()) == 0 {
 			continue
 		}
 
@@ -886,8 +914,20 @@ func (m *Model) showNamespaces(p pickPurpose) {
 	}
 }
 
-// Update satisfies tea.Model.
+// Update satisfies tea.Model. Whatever the directory picker found it has to
+// ask another machine, handling the message, is asked once it is handled (see
+// farDirs).
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+
+	if ask := m.far.send(m.api); ask != nil {
+		cmd = tea.Batch(cmd, ask)
+	}
+
+	return next, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.setWidth(msg.Width)
@@ -903,6 +943,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onConnectDone(msg)
 	case addressDone:
 		return m.onAddressDone(msg)
+	case farMsg:
+		return m.onFar(msg)
 	case tea.PasteMsg:
 		return m.onPaste(msg)
 	case clipboardFailed:
@@ -1161,7 +1203,7 @@ func (m Model) updatePick(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.pickFor == pickNewSessionDir && m.dirPickKey(msg) {
+	if m.dirPicking() && m.dirPickKey(msg) {
 		return m, nil
 	}
 
@@ -1221,8 +1263,8 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 		if a, ok := it.payload.(service.Action); ok {
 			return m.selectService(a)
 		}
-	case pickNewSessionDir:
-		return m.selectNewSessionDir(it.payload)
+	case pickNewSessionDir, pickCopyWay, pickCopySource, pickCopyDest, pickCopyOverwrite:
+		return m.selectStep(it.payload)
 	case pickRenameNamespace:
 		if p, ok := it.payload.(nsPayload); ok {
 			m.pendingID, m.pendingName = p.id, p.label
@@ -1231,6 +1273,16 @@ func (m Model) selectPicked(it pickerItem) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// selectStep takes the row picked in a step of /new-session or /copy, and
+// opens the next.
+func (m Model) selectStep(payload any) (tea.Model, tea.Cmd) {
+	if m.pickFor == pickNewSessionDir {
+		return m.selectNewSessionDir(payload)
+	}
+
+	return m.selectCopy(payload)
 }
 
 // selectSession carries out a pick from one of the session choosers (see
@@ -1248,7 +1300,7 @@ func (m Model) selectSession(p sessPayload) (tea.Model, tea.Cmd) {
 	case pickHistory:
 		return m.viewHistory(p)
 	case pickMenu, pickUseNamespace, pickDropNamespace, pickRenameNamespace, pickShare, pickService,
-		pickNewSessionDir:
+		pickNewSessionDir, pickCopyWay, pickCopySource, pickCopyDest, pickCopyOverwrite:
 		// Not session choosers; selectPicked never routes them here.
 	}
 
@@ -1318,6 +1370,8 @@ func (m Model) selectMenu(p menuPayload) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case cmdUseNamespace, cmdDropNamespace, cmdRenameNamespace, cmdShareNamespace, cmdConnect:
 		m.selectNamespaceCmd(p.cmdID)
+	case cmdCopy:
+		m.showCopyWays()
 	case cmdStatus, cmdService, cmdStopServer, cmdUpgrade:
 		return m.selectServerCmd(p.cmdID)
 	case cmdHelp:
@@ -1724,7 +1778,7 @@ const maxRows = 10
 // box, matching the inline picker layout.
 func (m Model) viewPick() string {
 	input := m.pick.inputView()
-	if m.pickFor == pickNewSessionDir && m.tabbing {
+	if m.dirPicking() && m.tabbing {
 		input = m.dirInputView()
 	}
 
@@ -1858,8 +1912,8 @@ func (m Model) viewHelp() string {
 		{"Ctrl-C", "quit"},
 		{`Ctrl-\`, "open this menu from a session; detach back to the menu; at the top level: leave tm"},
 		{"Ctrl-T", "new session (from the main menu): pick where it starts, then name it"},
-		{"tab", "picking where a new session starts: fill in the directory; again, or /, to enter it"},
-		{"↓/↑", "picking where a new session starts: to the next or previous directory, filled in " +
+		{"tab", "picking a directory (a new session's, a copy's): fill it in; again, or /, to enter it"},
+		{"↓/↑", "picking a directory: to the next or previous one, filled in " +
 			"(also Ctrl-N/P, Ctrl-J/K)"},
 		{"Ctrl-G", "use namespace (from the main menu)"},
 		{"Ctrl-D", "like esc when the filter is empty (EOF)"},
@@ -1885,6 +1939,8 @@ func (m Model) viewHelp() string {
 		{"/rename-namespace", "rename a namespace"},
 		{"/share-namespace", "share this namespace with another machine, rotate its address, or stop"},
 		{"/connect", "add a namespace another machine shared, from its address"},
+		{"/copy", "copy a file or folder to the machine of a connected namespace, or from it " +
+			"(shown once one is connected)"},
 		{"/status", "show how many sessions run and how much disk they use"},
 		{"/service", "start the server at login, stop doing so, or see whether it does"},
 		{"/stop-server", "stop tm's server and leave; sessions keep running, and tm starts it again"},

@@ -140,3 +140,27 @@ type StatusRow struct {
 	// Disk is what the session's directory holds: mostly its history log.
 	Disk int64 `json:"disk"`
 }
+
+// Dirs is the directories the user of a machine goes to often, for the
+// directory picker of a namespace that lives there. Every one is a directory
+// on that machine, in that machine's form.
+type Dirs struct {
+	// Home is the user's home directory, shown as "~".
+	Home string `json:"home"`
+	// Recent is the directories sessions were started in lately, most recent
+	// first, and Often what zoxide knows, most used first.
+	Recent []string `json:"recent,omitempty"`
+	Often  []string `json:"often,omitempty"`
+}
+
+// DirList is what one directory of a machine holds.
+type DirList struct {
+	// Path is the directory, absolute: a "~" asked for is the home directory.
+	Path string `json:"path"`
+	// Dirs is the names of its subdirectories, a link to a directory among
+	// them, and Files of everything else.
+	Dirs  []string `json:"dirs,omitempty"`
+	Files []string `json:"files,omitempty"`
+	// More says the directory holds more than is listed.
+	More bool `json:"more,omitempty"`
+}

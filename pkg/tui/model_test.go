@@ -49,6 +49,45 @@ type fakeAPI struct {
 	server func(req string) error
 	// created, when set, is handed every session asked for.
 	created func(proto.CreateSession)
+	// far, when set, stands in for the directories of another machine (see
+	// farMachine).
+	far *farMachine
+}
+
+// farMachine is the directories of another machine, as its server says
+// them, and the directories it was asked to list.
+type farMachine struct {
+	known proto.Dirs
+	lists map[string]proto.DirList
+	asked []string
+}
+
+func (f fakeAPI) KnownDirs(ns string) (proto.Dirs, error) {
+	if f.far == nil {
+		return f.Core.KnownDirs(ns)
+	}
+
+	return f.far.known, nil
+}
+
+func (f fakeAPI) ListDir(ns, dir string) (proto.DirList, error) {
+	if f.far == nil {
+		return f.Core.ListDir(ns, dir)
+	}
+
+	f.far.asked = append(f.far.asked, dir)
+
+	l, ok := f.far.lists[dir]
+	if !ok {
+		return l, errors.New("no such directory: " + dir)
+	}
+
+	return l, nil
+}
+
+// The copy itself is app.Run's; these tests check what the menu asks for.
+func (fakeAPI) Copy(proto.CopyReq) (*proto.Conn, proto.CopyStat, error) {
+	return nil, proto.CopyStat{}, errors.New("not in a test")
 }
 
 func newAPI(st *store.Store) fakeAPI { return fakeAPI{Core: server.NewCore(st, "")} }

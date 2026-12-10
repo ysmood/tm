@@ -5,6 +5,7 @@ package transport
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -141,9 +142,9 @@ func TestMismatchStaysPlain(t *testing.T) {
 func TestBacklogIsSentAsOneBatch(t *testing.T) {
 	g, a, b, w := streams(t)
 
-	g.E(a.CompressWrites())
+	g.E(a.CompressWrites(false))
 	g.E(a.CompressReads())
-	g.E(b.CompressWrites())
+	g.E(b.CompressWrites(false))
 	g.E(b.CompressReads())
 
 	const lines = 4000
@@ -193,9 +194,9 @@ func TestBacklogIsSentAsOneBatch(t *testing.T) {
 func TestCloseSendsWhatWasWritten(t *testing.T) {
 	g, a, b, _ := streams(t)
 
-	g.E(a.CompressWrites())
+	g.E(a.CompressWrites(false))
 	g.E(a.CompressReads())
-	g.E(b.CompressWrites())
+	g.E(b.CompressWrites(false))
 	g.E(b.CompressReads())
 
 	go func() {
@@ -214,7 +215,7 @@ func TestCloseGivesUpOnAStalledPeer(t *testing.T) {
 	g, a, _, _ := streams(t)
 
 	a.drain = 20 * time.Millisecond
-	g.E(a.CompressWrites())
+	g.E(a.CompressWrites(false))
 	g.E(a.CompressReads())
 
 	blocked := make(chan error, 1)
@@ -240,7 +241,7 @@ func TestCloseGivesUpOnAStalledPeer(t *testing.T) {
 func TestWriteReportsAFailedSend(t *testing.T) {
 	g, a, b, _ := streams(t)
 
-	g.E(a.CompressWrites())
+	g.E(a.CompressWrites(false))
 	g.E(a.CompressReads())
 	g.E(b.Conn.Close())
 
@@ -251,4 +252,48 @@ func TestWriteReportsAFailedSend(t *testing.T) {
 
 	_, err = a.Write([]byte("again"))
 	g.Err(err)
+}
+
+// A stream that carries files looks further back than one that carries a
+// terminal: a file sent again, a few hundred kilobytes on, costs next to
+// nothing on a copy stream, and all of itself on any other.
+func TestCopyStreamLooksFurtherBack(t *testing.T) {
+	file := make([]byte, 200<<10)
+	_, _ = rand.Read(file)
+
+	sentBy := func(kind string) int {
+		g, a, b, w := streams(t)
+		client, server := proto.NewConn(a), proto.NewConn(b)
+
+		go func() {
+			if _, err := proto.Accept(server, proto.Version, "devbox"); err != nil {
+				return
+			}
+
+			for {
+				if _, _, err := server.Read(); err != nil {
+					return
+				}
+			}
+		}()
+
+		_, err := proto.Open(client, proto.Hello{Proto: proto.Version, Kind: kind}, "server")
+		g.E(err)
+
+		for range 2 {
+			for rest := file; len(rest) > 0; rest = rest[min(len(rest), 32<<10):] {
+				g.E(client.Write(proto.MsgData, rest[:min(len(rest), 32<<10)]))
+			}
+		}
+
+		g.E(a.Close())
+
+		_, sent := w.seen()
+
+		return len(sent)
+	}
+
+	g := got.T(t)
+	g.Gt(sentBy(proto.KindAttach), 2*len(file))
+	g.Lt(sentBy(proto.KindCopy), len(file)+len(file)/4)
 }

@@ -17,6 +17,10 @@ const (
 	// terminal repeats itself over the last screenful or so; a larger window
 	// costs each stream megabytes and finds almost nothing more.
 	window = 64 << 10
+	// bulkWindow is the window of a stream that carries files (see
+	// CompressWrites): what repeats in them — one file after another like it —
+	// lies further back than a screenful.
+	bulkWindow = 1 << 20
 	// maxWindow is the largest window a peer's stream may ask a decoder for.
 	maxWindow = 1 << 20
 
@@ -90,14 +94,21 @@ func (s *stream) CompressReads() error {
 
 // CompressWrites compresses what is written to the stream from here on. The
 // other end must start decompressing at the same point in the stream, and no
-// write may be under way.
-func (s *stream) CompressWrites() error {
+// write may be under way. bulk says the stream carries files rather than a
+// terminal, and gets the window for them; the other end's decoder takes
+// either, as the stream itself says which it is.
+func (s *stream) CompressWrites(bulk bool) error {
 	out := &bytes.Buffer{}
+
+	size := window
+	if bulk {
+		size = bulkWindow
+	}
 
 	// No checksum: it would only be written when the stream ends, which this
 	// one never does — it is cut off with its connection.
 	enc, err := zstd.NewWriter(out,
-		zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithWindowSize(window),
+		zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithWindowSize(size),
 		zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(false))
 	if err != nil {
 		return err
