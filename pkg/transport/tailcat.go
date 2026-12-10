@@ -202,7 +202,14 @@ func Addr(keys *Keys) string {
 func (s *Share) Addr() string { return s.addr }
 
 // Accept waits for the next stream from a client.
-func (s *Share) Accept() (net.Conn, error) { return s.ln.Accept() }
+func (s *Share) Accept() (net.Conn, error) {
+	nc, err := s.ln.Accept()
+	if err != nil {
+		return nil, err
+	}
+
+	return newStream(nc), nil
+}
 
 // Identify reads the proof a stream Accept returned opens with, and returns
 // the public key of the machine that sent it — checked against the tailcat key
@@ -302,7 +309,7 @@ func (t *Tunnel) Dial(ctx context.Context) (net.Conn, error) {
 
 	_ = nc.SetWriteDeadline(time.Time{})
 
-	return nc, nil
+	return newStream(nc), nil
 }
 
 // Ping registers with the remote server again — what a client must do once that

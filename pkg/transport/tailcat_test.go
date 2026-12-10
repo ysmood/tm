@@ -1,6 +1,7 @@
 package transport_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/tailscale/tailcat"
 	"github.com/ysmood/got"
+	"github.com/ysmood/tm/pkg/proto"
 	"github.com/ysmood/tm/pkg/transport"
 	"github.com/ysmood/tm/pkg/transport/transporttest"
 )
@@ -129,6 +131,79 @@ func TestTunnelReachesShare(t *testing.T) {
 
 	_, err = transport.CleanAddr("not an address")
 	g.Is(err, transport.ErrBadAddress)
+}
+
+// A stream through a tunnel compresses once its two ends have shaken hands,
+// and carries frames of any size both ways.
+func TestTunnelStreamCompresses(t *testing.T) {
+	g, ctx, opt := setup(t)
+
+	share, err := transport.Listen(ctx, transport.NewKeys(), opt)
+	g.E(err)
+	g.Cleanup(func() { _ = share.Close() })
+
+	type compressor interface{ Compress() error }
+
+	accepted := make(chan bool, 1)
+
+	go func() {
+		nc, err := share.Accept()
+		if err != nil {
+			return
+		}
+
+		if _, err := share.Identify(nc); err != nil {
+			return
+		}
+
+		_, ok := nc.(compressor)
+		accepted <- ok
+
+		c := proto.NewConn(nc)
+
+		if _, err := proto.Accept(c, proto.Version, "devbox"); err != nil {
+			return
+		}
+
+		for {
+			mt, p, err := c.Read()
+			if err != nil {
+				return
+			}
+
+			_ = c.Write(mt, p)
+		}
+	}()
+
+	tun := transport.NewTunnel(share.Addr(), opt)
+
+	g.Cleanup(func() { _ = tun.Close() })
+
+	nc, err := tun.Dial(ctx)
+	g.E(err)
+
+	_, ok := nc.(compressor)
+	g.True(ok)
+
+	c := proto.NewConn(nc)
+
+	g.Cleanup(func() { _ = c.Close() })
+
+	w, err := proto.Open(c, proto.Hello{Proto: proto.Version, Kind: proto.KindAttach}, "server")
+	g.E(err)
+	g.Eq(w.Host, "devbox")
+	g.True(<-accepted)
+
+	line := []byte("\x1b[32mok\x1b[0m  \tgithub.com/ysmood/tm/pkg/worker\t0.41s\r\n")
+
+	for _, payload := range [][]byte{[]byte("a"), line, bytes.Repeat(line, 8000), nil} {
+		g.E(c.Write(proto.MsgOutput, payload))
+
+		mt, p, err := c.Read()
+		g.E(err)
+		g.Eq(mt, proto.MsgOutput)
+		g.True(bytes.Equal(p, payload))
+	}
 }
 
 // tailcat's diagnostics never carry the address.

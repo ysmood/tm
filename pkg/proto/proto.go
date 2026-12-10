@@ -276,11 +276,27 @@ func readFrame(r io.Reader) (MsgType, []byte, error) {
 	return MsgType(hdr[0]), payload, nil
 }
 
+// maxOneWrite is the largest payload whose frame goes out as a single write,
+// header and all, which is one system call on a socket and one flush on a
+// compressed stream instead of two. It covers a worker's largest read of
+// terminal output; a larger frame — a replay — is written in two.
+const maxOneWrite = 32 << 10
+
+// appendFrame appends one length-prefixed frame to b.
+func appendFrame(b []byte, t MsgType, payload []byte) []byte {
+	b = append(b, byte(t))
+	b = binary.BigEndian.AppendUint32(b, uint32(len(payload)))
+
+	return append(b, payload...)
+}
+
 // Conn is a framed connection. Writes are serialized so multiple goroutines may
 // send frames concurrently; Read is expected to be driven by a single goroutine.
 type Conn struct {
 	rw io.ReadWriteCloser
 	mu sync.Mutex
+	// wbuf is where a small frame is put together to be written at once.
+	wbuf []byte
 
 	// lastRead and lastWrite are when a frame last arrived and was sent, in
 	// UnixNano, for KeepAlive.
@@ -310,7 +326,15 @@ func (c *Conn) Write(t MsgType, payload []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	err := writeFrame(c.rw, t, payload)
+	var err error
+
+	if len(payload) <= maxOneWrite {
+		c.wbuf = appendFrame(c.wbuf[:0], t, payload)
+		_, err = c.rw.Write(c.wbuf)
+	} else {
+		err = writeFrame(c.rw, t, payload)
+	}
+
 	if err == nil {
 		c.lastWrite.Store(time.Now().UnixNano())
 	}
@@ -338,6 +362,22 @@ func (c *Conn) Read() (MsgType, []byte, error) {
 
 		return t, p, nil
 	}
+}
+
+// compress compresses the stream from here on, when its connection can (a
+// stream between machines: see transport). Open and Accept call it once both
+// ends have agreed on the protocol, so the Hello and its answer stay plain and
+// a tm of another version can still be told so.
+func (c *Conn) compress() error {
+	z, ok := c.rw.(interface{ Compress() error })
+	if !ok {
+		return nil
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return z.Compress()
 }
 
 // Close closes the underlying connection. It is safe to call more than once.

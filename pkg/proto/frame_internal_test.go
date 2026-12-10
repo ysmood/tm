@@ -39,3 +39,41 @@ func TestWriteFrameRejectsOversize(t *testing.T) {
 
 	g.Err(writeFrame(&buf, MsgOutput, make([]byte, MaxPayload+1)))
 }
+
+// writes records each write made to it.
+type writes struct {
+	bytes.Buffer
+
+	sizes []int
+}
+
+func (w *writes) Write(p []byte) (int, error) {
+	w.sizes = append(w.sizes, len(p))
+
+	return w.Buffer.Write(p)
+}
+
+func (w *writes) Close() error { return nil }
+
+// A frame of terminal output goes out as one write, header and payload
+// together; only a larger one is split, and both read back the same.
+func TestFrameIsOneWrite(t *testing.T) {
+	g := got.T(t)
+
+	w := &writes{}
+	c := NewConn(w)
+
+	small := bytes.Repeat([]byte("x"), maxOneWrite)
+	large := bytes.Repeat([]byte("y"), maxOneWrite+1)
+
+	g.E(c.Write(MsgOutput, small))
+	g.E(c.Write(MsgDetach, nil))
+	g.E(c.Write(MsgOutput, large))
+	g.Eq(w.sizes, []int{5 + len(small), 5, 5, len(large)})
+
+	for _, want := range [][]byte{small, nil, large} {
+		_, p, err := c.Read()
+		g.E(err)
+		g.True(bytes.Equal(p, want))
+	}
+}

@@ -289,6 +289,11 @@ Connections go over [tailcat](https://github.com/tailscale/tailcat). They start 
 public relays, which see when you connect but not what you send, and go direct when the network
 allows. Set `TM_DERP_MAP_URL` to use a relay list of your own instead.
 
+What crosses between machines is compressed with zstd, which a terminal's repetitive output takes
+to a half or a quarter of its size, so a slow link falls behind less. Nothing is held back to
+compress it better: output leaves as soon as the link is free, and only what piled up behind a
+busy link is compressed together.
+
 ### The address
 
 `/share-namespace` shows the namespace's address; `/connect` on another machine takes it (line

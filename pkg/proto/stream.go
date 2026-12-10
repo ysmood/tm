@@ -12,8 +12,9 @@ import (
 // mismatch is refused with a message saying so: different tm versions don't talk
 // to each other.
 const (
-	// Version is the protocol a client and a server speak.
-	Version = 1
+	// Version is the protocol a client and a server speak. 2 compresses the
+	// streams between machines once they are open (see Conn.compress).
+	Version = 2
 	// WorkerVersion is the protocol a server and its session workers speak. It is
 	// separate so an upgrade that changes only the client↔server protocol can
 	// still take over the workers an older server started, shells and all.
@@ -194,7 +195,7 @@ func Open(c *Conn, h Hello, peer string) (Welcome, error) {
 			return Welcome{}, &MismatchError{Ours: h.Proto, Theirs: w.Proto, Peer: peer}
 		}
 
-		return w, nil
+		return w, c.compress()
 	case MsgError:
 		return Welcome{}, &RemoteError{Msg: string(p)}
 	case MsgBye:
@@ -232,7 +233,7 @@ func Accept(c *Conn, version int, host string) (Hello, error) {
 		return Hello{}, &MismatchError{Ours: version, Theirs: h.Proto, Peer: "client"}
 	}
 
-	return h, nil
+	return h, c.compress()
 }
 
 // Refuse reads the Hello that opens a stream on c and answers it with a Bye
