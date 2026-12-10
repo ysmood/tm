@@ -13,6 +13,13 @@ import (
 // client.resync).
 const maxQueued = 256 << 10
 
+// maxLag bounds the output waiting to be written to one client by how long it
+// has waited. The bytes alone let a slow link fall many seconds behind before
+// they add up to maxQueued; a client this far behind while more output comes is
+// resynced too, so what it shows — and an interrupt's effect on it — stays close
+// to the session. It is long enough for a link to ride out a lost packet or two.
+const maxLag = 500 * time.Millisecond
+
 // exitGrace bounds how long a session's end waits for its clients to be told,
 // so a client that stopped reading can't keep the worker alive.
 const exitGrace = time.Second
@@ -30,7 +37,8 @@ type client struct {
 	cols, rows int
 
 	// q is the frames waiting to be written, oldest first, and queued the bytes
-	// of the Output frames among them, which maxQueued bounds.
+	// of the Output frames among them, which maxQueued bounds; maxLag bounds how
+	// long the oldest of them has waited.
 	q      []frame
 	queued int
 	// resync is set when the client fell behind and its queued output was
@@ -49,12 +57,14 @@ type client struct {
 	done chan struct{}
 }
 
-// frame is one queued frame. bounded frames count against maxQueued; a
-// replay or a control frame doesn't.
+// frame is one queued frame. bounded frames count against maxQueued and
+// maxLag; a replay or a control frame doesn't. at is when a bounded frame was
+// queued.
 type frame struct {
 	t       proto.MsgType
 	p       []byte
 	bounded bool
+	at      time.Time
 }
 
 // addClient registers a client attached on c with the given terminal size and
@@ -104,15 +114,17 @@ func (cl *client) sendOutput(p []byte) {
 	cl.wake.Signal()
 }
 
-// output queues a chunk of live output for cl, within the bound. A client
-// already behind skips it; one that falls behind now has its queued output
-// dropped and is marked for a resync. The caller holds w.mu.
-func (cl *client) output(p []byte) {
+// output queues a chunk of live output for cl at time now, within the bounds.
+// A client already behind skips it; one that falls behind now — too much is
+// queued, or what is has waited too long — has its queued output dropped and is
+// marked for a resync. Only new output finds a client behind: with none, what
+// is queued is still the latest there is. The caller holds w.mu.
+func (cl *client) output(p []byte, now time.Time) {
 	if cl.resync || cl.gone {
 		return
 	}
 
-	if cl.queued+len(p) > maxQueued {
+	if cl.queued+len(p) > maxQueued || cl.lag(now) > maxLag {
 		kept := cl.q[:0]
 
 		for _, f := range cl.q {
@@ -127,9 +139,23 @@ func (cl *client) output(p []byte) {
 		return
 	}
 
-	cl.q = append(cl.q, frame{t: proto.MsgOutput, p: p, bounded: true})
+	cl.q = append(cl.q, frame{t: proto.MsgOutput, p: p, bounded: true, at: now})
 	cl.queued += len(p)
 	cl.wake.Signal()
+}
+
+// lag is how long the oldest live output queued for cl has waited at time now:
+// how far behind the session the client is. The caller holds w.mu.
+func (cl *client) lag(now time.Time) time.Duration {
+	// Whatever is ahead of the oldest live output — a replay, a control frame —
+	// is a frame or two, so this stops almost at once.
+	for _, f := range cl.q {
+		if f.bounded {
+			return now.Sub(f.at)
+		}
+	}
+
+	return 0
 }
 
 // writeLoop writes cl's queue to it, one frame at a time, until the client

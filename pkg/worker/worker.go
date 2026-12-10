@@ -213,9 +213,10 @@ func (w *Worker) ptyLoop() {
 			if len(w.clients) > 0 {
 				// One copy, shared by every client's queue: buf is reused.
 				out := append([]byte(nil), chunk...)
+				now := time.Now()
 
 				for cl := range w.clients {
-					cl.output(out)
+					cl.output(out, now)
 				}
 			}
 			w.mu.Unlock()

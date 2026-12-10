@@ -234,7 +234,8 @@ what the system has:
   takes the size of the terminal that was active last (typing, attaching or resizing), so a
   full-screen app redraws for it; the others see its layout until they type. A terminal that can't
   keep up with a chatty session — a slow link, say — skips ahead to a fresh paint of the screen
-  instead of slowing the others down; what it skipped is still in the session's history.
+  once it is half a second behind, instead of slowing the others down or showing what is long
+  past; what it skipped is still in the session's history.
 
 ## History
 
