@@ -1090,14 +1090,15 @@ func (m Model) Notices() []string { return m.notices }
 // leave. The line is recorded too (see Notices): a menu opened over a session
 // draws below the shell's prompt, so tea.Println lands it below the prompt as
 // well, where the resumed session's next output would overwrite it — app.Run
-// repositions the recorded rows above the prompt instead. Truncated to the
-// terminal width so it occupies exactly one row, since that repositioning
-// counts rows and a wrapped line would throw the arithmetic off.
+// repositions the recorded rows above the prompt instead. A line longer than
+// the terminal is wide is broken into rows here (see WrapLine), a cell short
+// of the width, and recorded row by row: that repositioning counts rows, and
+// what the terminal's own wrapping would make of the line can't be counted on.
 func (m *Model) printNotice(line string) tea.Cmd {
-	notice := ansi.Truncate(line, max(1, m.width-1), ellipsis)
-	m.notices = append(m.notices, notice)
+	rows := WrapLine(line, m.width-1)
+	m.notices = append(m.notices, rows...)
 
-	return tea.Println(notice)
+	return tea.Println(strings.Join(rows, "\n"))
 }
 
 // WithStatus returns the model with a status line set, used to carry a note
@@ -1780,26 +1781,60 @@ const maxRows = 10
 // (its top border titled with the session/namespace/status header) above the list
 // box, matching the inline picker layout.
 func (m Model) viewPick() string {
-	input := m.pick.inputView()
+	input := m.inputView(m.pick.input)
 	if m.dirPicking() && m.tabbing {
 		input = m.dirInputView()
 	}
 
-	return m.box(m.headerTitle(), []string{input, m.pick.listView()})
+	return m.headerBox([]string{input, m.pick.listView()})
 }
 
-// maxHeaderName caps a namespace's name in the header, so a long one, as
-// hostnames can be, leaves room for its state and the status.
-const maxHeaderName = 24
+// headerBox is box under the menu's header: the session (when nested) and the
+// active namespace, then any transient status note, in the top border. What
+// is too long for the border is not cut: a status that doesn't fit beside the
+// rest goes into a section of its own on top, wrapped, and so does the whole
+// header when a long name makes the rest too long by itself.
+func (m Model) headerBox(sections []string) string {
+	title, status := m.headerParts()
+	full, room := m.headerTitle(), m.titleRoom()
 
-// headerTitle is the text embedded in the top border of the query box: the
-// session (when nested), the active namespace, and any transient status note.
-// A remote namespace has its mark before its name (see remoteMark); its host
-// is left to /status and the choosers.
+	if lipgloss.Width(full) <= room {
+		return m.box(full, sections)
+	}
+
+	// The status by itself, under the rest in the border, or all of it.
+	inside := full
+	if status != "" && lipgloss.Width(title) <= room {
+		inside = status
+	} else {
+		title = ""
+	}
+
+	rows := WrapLine(inside, m.width-boxChrome)
+	rows = rows[:min(len(rows), maxStatusRows)]
+
+	return m.box(title, append([]string{strings.Join(rows, "\n")}, sections...))
+}
+
+// headerTitle is the menu's header on one line: the session (when nested),
+// the active namespace, and any transient status note.
 func (m Model) headerTitle() string {
+	title, status := m.headerParts()
+	if status == "" {
+		return title
+	}
+
+	return title + styles().dim.Render(" | ") + status
+}
+
+// headerParts is the menu's header: the session (when nested) and the active
+// namespace, and any transient status note, apart (see headerBox). A remote
+// namespace has its mark before its name (see remoteMark); its host is left
+// to /status and the choosers.
+func (m Model) headerParts() (title, status string) {
 	th := styles()
 
-	name, note, mark := ansi.Truncate(m.nsLabel(m.ns), maxHeaderName, ellipsis), "", ""
+	name, note, mark := m.nsLabel(m.ns), "", ""
 	if ns, ok := m.nsByID(m.ns); ok {
 		if ns.IsRemote() {
 			mark = markOf(ns).render() + " "
@@ -1808,7 +1843,7 @@ func (m Model) headerTitle() string {
 		note = nsNote(ns)
 	}
 
-	title := th.dim.Render("namespace: ") + mark + th.item.Render(name)
+	title = th.dim.Render("namespace: ") + mark + th.item.Render(name)
 	if note != "" {
 		title += th.dim.Render(" (" + note + ")")
 	}
@@ -1818,16 +1853,17 @@ func (m Model) headerTitle() string {
 	}
 
 	if m.status != "" {
-		title += th.dim.Render(" | ") + th.status.Render(m.status)
+		status = th.status.Render(m.status)
 	}
 
-	return title
+	return title, status
 }
 
 // box draws a rounded border around one or more stacked sections, the title
 // embedded in the top border and a divider drawn between sections. Every menu
 // view is framed with it; the width is m.width and each content line is fitted to
-// the inner area so the borders stay aligned (see padTrunc).
+// the inner area so the borders stay aligned (see pad): one too long for it
+// goes on in the rows below (see WrapLine) rather than being cut.
 func (m Model) box(title string, sections []string) string {
 	th := styles()
 	bd := lipgloss.ASCIIBorder()
@@ -1852,12 +1888,14 @@ func (m Model) box(title string, sections []string) string {
 		}
 
 		for ln := range strings.SplitSeq(sec, "\n") {
-			b.WriteString("\n")
-			b.WriteString(left)
-			b.WriteString(" ")
-			b.WriteString(padTrunc(ln, contentW))
-			b.WriteString(" ")
-			b.WriteString(right)
+			for _, row := range WrapLine(ln, contentW) {
+				b.WriteString("\n")
+				b.WriteString(left)
+				b.WriteString(" ")
+				b.WriteString(pad(row, contentW))
+				b.WriteString(" ")
+				b.WriteString(right)
+			}
 		}
 	}
 
@@ -1867,16 +1905,30 @@ func (m Model) box(title string, sections []string) string {
 	return b.String()
 }
 
+// titleRoom is the cells the box's top border has for a title: its width less
+// the corners, the stretch of border before the title and the spaces around
+// it.
+func (m Model) titleRoom() int {
+	bd := lipgloss.ASCIIBorder()
+
+	return m.width - lipgloss.Width(bd.TopLeft+bd.Top) - lipgloss.Width(bd.TopRight) - 2
+}
+
 // topBorder builds the box's top edge with the title sitting just after the left
-// corner and border fill running out to the right corner, truncating the title
-// when it would not fit.
+// corner and border fill running out to the right corner. A title too long
+// for it is cut — the box's own titles are short, and the menu's header, which
+// may not be, is fitted first (see headerBox) — and with no title the edge is
+// plain.
 func (m Model) topBorder(title string) string {
 	th := styles()
 	bd := lipgloss.ASCIIBorder()
 
-	left := bd.TopLeft + bd.Top                                              // "+-"
-	room := m.width - lipgloss.Width(left) - lipgloss.Width(bd.TopRight) - 2 // 2 = the spaces around the title
-	title = ansi.Truncate(title, max(0, room), ellipsis)
+	if title == "" {
+		return th.box.Render(bd.TopLeft + strings.Repeat(bd.Top, m.width-2) + bd.TopRight)
+	}
+
+	left := bd.TopLeft + bd.Top // "+-"
+	title = ansi.Truncate(title, max(0, m.titleRoom()), ellipsis)
 	label := " " + title + " "
 
 	fill := max(0, m.width-lipgloss.Width(left)-lipgloss.Width(label)-lipgloss.Width(bd.TopRight))
@@ -1884,12 +1936,10 @@ func (m Model) topBorder(title string) string {
 	return th.box.Render(left) + label + th.box.Render(strings.Repeat(bd.Top, fill)+bd.TopRight)
 }
 
-// padTrunc fits s to exactly w display cells: ANSI-aware truncation when it is too
-// wide, space padding when too short, so each boxed line ends flush at the border.
-func padTrunc(s string, w int) string {
-	w = max(0, w)
-	s = ansi.Truncate(s, w, "")
-
+// pad fills s out to w display cells with spaces, so each boxed line ends
+// flush at the border. A line wider than that is wrapped before it gets here
+// (see box).
+func pad(s string, w int) string {
 	if gap := w - lipgloss.Width(s); gap > 0 {
 		s += strings.Repeat(" ", gap)
 	}
@@ -1986,7 +2036,7 @@ func buildInfo() (version, repo string) {
 // viewInput frames the active free-text prompt (naming a session, a custom line
 // count) in the same box as the menu, its header carried in the top border.
 func (m Model) viewInput() string {
-	return m.box(m.headerTitle(), []string{m.input.View()})
+	return m.headerBox([]string{m.inputView(m.input)})
 }
 
 type theme struct {

@@ -127,13 +127,90 @@ func TestPickerSessionDir(t *testing.T) {
 	k := send(typeStr(v, "kill"), keyEnterMsg)
 	col(k, sessAPI, "/srv/api")
 
-	// Narrow: the path is cut from the left to the room the row has left.
-	n := send(m, tea.WindowSizeMsg{Width: minBoxWidth, Height: 24})
-	web := row(n, sessWeb)
-	g.Has(web, sessWeb+"  ...")
-	g.Has(web, "/web")
-	g.True(!strings.Contains(web, "~/repos/web"))
-	g.Lte(ansi.StringWidth(web), minBoxWidth)
+	// Narrow: the path goes in the row below, under the name, rather than
+	// being cut.
+	n := ansi.Strip(send(m, tea.WindowSizeMsg{Width: minBoxWidth, Height: 24}).View().Content)
+	g.Has(n, "|   "+sessWeb+"          |\n|   ~/repos/web        |\n")
+
+	for l := range strings.SplitSeq(n, "\n") {
+		g.Eq(ansi.StringWidth(l), minBoxWidth)
+	}
+}
+
+// A row too long for the list's width wraps: its lines start under its label,
+// clear of the cursor's column, and of the hint's when it has one. A
+// description is broken between words, a path where the line is full.
+func TestPickerRowsWrap(t *testing.T) {
+	g := got.T(t)
+
+	view := func(it pickerItem, selected bool, w int) []string {
+		g.Helper()
+
+		lines := it.rowView(selected, w)
+		for i, l := range lines {
+			lines[i] = ansi.Strip(l)
+			g.Lte(ansi.StringWidth(l), w)
+		}
+
+		return lines
+	}
+
+	path := pickerItem{label: "/srv/a/very/long/path/that/goes/on/and/on"}
+	g.Eq(view(path, true, 24), []string{"> /srv/a/very/long/path/", "  that/goes/on/and/on"})
+	g.Eq(view(path, false, 24), []string{"  /srv/a/very/long/path/", "  that/goes/on/and/on"})
+	g.Eq(view(path, false, 60), []string{"  /srv/a/very/long/path/that/goes/on/and/on"})
+
+	// The hint keeps its column, on the first line.
+	cmd := pickerItem{label: "/exit", desc: "leave tm; sessions keep running", brief: true, hint: "Ctrl-D", isCmd: true}
+	g.Eq(view(cmd, false, 30), []string{"  /exit  leave tm;      Ctrl-D", "  sessions keep running"})
+
+	// In a box too narrow for that it follows the rest.
+	g.Eq(view(cmd, false, 20), []string{"  /exit  leave tm;", "  sessions keep", "  running  Ctrl-D"})
+}
+
+// A list whose rows wrap still takes at most maxRows lines: it shows the rows
+// that fit, down to the cursor's.
+func TestPickerListBoundedWhenRowsWrap(t *testing.T) {
+	g := got.T(t)
+
+	p := newPicker()
+	p.setWidth(12)
+
+	items := make([]pickerItem, 8)
+	for i := range items {
+		items[i] = pickerItem{label: strconv.Itoa(i) + "-" + strings.Repeat("x", 15)} // two lines each
+	}
+
+	p.setItems(items)
+
+	shown := func() []string {
+		g.Helper()
+
+		lines := strings.Split(ansi.Strip(p.listView()), "\n")
+		g.Lte(len(lines), maxRows)
+
+		var out []string
+
+		for _, l := range lines {
+			if !strings.HasPrefix(l, "  x") {
+				out = append(out, l[:3])
+			}
+		}
+
+		return out
+	}
+
+	g.Eq(shown(), []string{"> 0", "  1", "  2", "  3", "  4"})
+
+	for range 5 {
+		_, _ = p.update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+
+	g.Eq(shown(), []string{"  1", "  2", "  3", "  4", "> 5"})
+
+	// A row longer than the list by itself: its first lines.
+	p.setItems([]pickerItem{{label: strings.Repeat("y", 200)}})
+	g.Len(strings.Split(p.listView(), "\n"), maxRows)
 }
 
 // Ctrl-H and Ctrl-L move the cursor to the top and the bottom of the page of

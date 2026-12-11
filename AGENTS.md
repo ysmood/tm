@@ -31,7 +31,11 @@ to tm as `TM_DERP_MAP_URL`, so they need no internet.
 The menu renders inline, never on the alternate screen, and Bubble Tea's inline renderer drops
 the top rows of a frame taller than the terminal — they are never drawn, so scrollback can't
 reach them either. Keep what the menu draws itself short and bounded (the picker caps its list
-at `maxRows`). Anything whose length grows with its content or could outgrow a short terminal
+at `maxRows` lines, and a long input line or status wraps to at most `maxInputRows` or
+`maxStatusRows`). Within those bounds nothing is cut: text too long for its place — a path, a
+file's name, a notice — wraps to the rows below (`pkg/tui/wrap.go`), in the input line, the
+list's rows, the header, any line of a box, and the notices left in the scrollback. Don't
+truncate; wrap. Anything whose length grows with its content or could outgrow a short terminal
 — `/help`, `/status`, `/history` — is paged instead: the menu quits with the rendered text as
 its result (`tui.ActionPage`) and `app` shows it in `less` (`page` in `pkg/app/menu.go`), then
 reopens the menu. Cover such a page with a test on a short terminal (set `e.rows` before

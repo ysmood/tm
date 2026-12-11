@@ -19,10 +19,11 @@ import (
 
 // Copy is one copy as the menu put it together.
 type Copy struct {
-	// NS is the connected namespace whose machine is the other end, and Host
-	// that machine's name.
-	NS   string
-	Host string
+	// NS is the connected namespace whose machine is the other end, and Label
+	// what that machine is called here: the namespace's display name, which is
+	// the name the user gave it once they renamed it.
+	NS    string
+	Label string
 	// Upload says the copy goes from this machine to that one; otherwise it
 	// comes from there.
 	Upload bool
@@ -38,8 +39,8 @@ type Copy struct {
 // copyWay is the data attached to a row of /copy's first step: a machine and
 // a direction.
 type copyWay struct {
-	ns, host string
-	upload   bool
+	ns     string
+	upload bool
 }
 
 // copyTargets is the namespaces a copy can go to or come from: those of
@@ -70,7 +71,7 @@ func (m *Model) showCopyWays() {
 
 			items = append(items, pickerItem{
 				label: label, hint: nsHint(n), mark: markOf(n), markAt: -1,
-				payload: copyWay{ns: n.ID, host: n.Remote.Host, upload: upload},
+				payload: copyWay{ns: n.ID, upload: upload},
 			})
 		}
 	}
@@ -85,7 +86,7 @@ func (m *Model) showCopyWays() {
 func (m Model) selectCopy(payload any) (tea.Model, tea.Cmd) {
 	switch p := payload.(type) {
 	case copyWay:
-		m.plan = Copy{NS: p.ns, Host: p.host, Upload: p.upload}
+		m.plan = Copy{NS: p.ns, Label: m.nsLabel(p.ns), Upload: p.upload}
 
 		// What is copied is on this machine for a copy to the other, and the
 		// other way around.
@@ -99,7 +100,9 @@ func (m Model) selectCopy(payload any) (tea.Model, tea.Cmd) {
 		return m.selectCopyPath(p)
 	case bool:
 		if !p {
-			m.status = m.plan.Name + " was kept"
+			// What was done comes first: the status is cut where the box's
+			// top border ends, and a long name must not cost it.
+			m.status = "kept " + m.plan.Name
 			m.showMenu()
 
 			return m, nil
@@ -147,14 +150,16 @@ func (m Model) selectCopyPath(p dirPayload) (tea.Model, tea.Cmd) {
 		return m.startCopy()
 	}
 
-	// Keeping is on top: Enter, pressed once too often, replaces nothing.
+	// Keeping is on top: Enter, pressed once too often, replaces nothing. The
+	// name and the directory are in the prompt, which wraps when they are
+	// long, rather than in the rows, which would be cut.
 	m.mode = modePick
 	m.pickFor = pickCopyOverwrite
 	m.pick.setItems([]pickerItem{
-		{label: "keep " + m.plan.Name, desc: "it is already in " + m.shortPath(p.path), brief: true, payload: false},
-		{label: "replace " + m.plan.Name, desc: "the one there is deleted", brief: true, payload: true},
+		{label: "keep", desc: "leave the one there as it is", brief: true, payload: false},
+		{label: "replace", desc: "the one there is deleted", brief: true, payload: true},
 	})
-	m.pick.input.Prompt = "Replace? "
+	m.pick.input.Prompt = "Replace " + m.plan.Name + " in " + m.shortPath(p.path) + "? "
 
 	return m, nil
 }

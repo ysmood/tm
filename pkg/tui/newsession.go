@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/sahilm/fuzzy"
 	"github.com/ysmood/tm/pkg/client"
 	"github.com/ysmood/tm/pkg/dirs"
@@ -508,11 +507,12 @@ func (m *Model) shortPath(path string) string {
 	return path
 }
 
-// where names the machine the picker looks at: "here", or the other
-// machine's name.
+// where names the machine the picker looks at: "here", or what the other
+// machine's namespace is shown as — the name the user gave it, not the
+// machine's own, once they renamed it.
 func (m *Model) where() string {
 	if n, ok := m.nsByID(m.dirNS); ok && n.Remote != nil {
-		return n.Remote.Host
+		return m.nsLabel(n.ID)
 	}
 
 	return "here"
@@ -623,12 +623,14 @@ func (m *Model) confirmDir() {
 // dirInputView is the directory picker's query line while Tab has filled a
 // directory in: its "/" dim, as it is not confirmed yet (see completeDir).
 func (m Model) dirInputView() string {
-	th := styles()
-	q := m.pick.input.Value()
-	prompt := m.pick.input.Styles().Focused.Prompt.Render(m.pick.input.Prompt)
-	cursor := lipgloss.NewStyle().Reverse(true).Render(" ")
+	st := m.pick.input.Styles().Focused
 
-	return prompt + strings.TrimSuffix(q, "/") + th.dim.Render("/") + cursor
+	return m.wrapInput([]span{
+		{text: m.pick.input.Prompt, style: st.Prompt},
+		{text: strings.TrimSuffix(m.pick.input.Value(), "/"), style: st.Text},
+		{text: "/", style: styles().dim},
+		{text: " ", style: cursorStyle, cursor: true},
+	})
 }
 
 // selectNewSessionDir takes the directory picked in the first step (its row's
@@ -690,11 +692,13 @@ func (m *Model) selectionKey(msg tea.KeyPressMsg) bool {
 func (m Model) viewNewSessionName() string {
 	th := styles()
 
-	line := m.input.View()
+	line := m.inputView(m.input)
 	if m.nameSelected {
-		prompt := m.input.Styles().Focused.Prompt.Render(m.input.Prompt)
-		line = prompt + lipgloss.NewStyle().Reverse(true).Render(m.input.Value())
+		line = m.wrapInput([]span{
+			{text: m.input.Prompt, style: m.input.Styles().Focused.Prompt},
+			{text: m.input.Value(), style: cursorStyle, cursor: true},
+		})
 	}
 
-	return m.box(m.headerTitle(), []string{line + "\n" + th.dim.Render("in ") + th.desc.Render(m.shortPath(m.newDir))})
+	return m.headerBox([]string{line + "\n" + th.dim.Render("in ") + th.desc.Render(m.shortPath(m.newDir))})
 }

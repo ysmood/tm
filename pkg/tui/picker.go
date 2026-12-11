@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // pickerItem is one selectable row. text overrides the fuzzy-match target (it
@@ -90,7 +89,7 @@ func (a listAdapter) FilterValue() string { return a.matchText() }
 const cursorGlyph = ">"
 
 // descGap separates a row's label from its desc, and minDesc is the fewest cells
-// a desc is worth truncating into — narrower than that it is dropped instead.
+// a page's values are wrapped to, however narrow the terminal.
 const (
 	descGap = "  "
 	minDesc = 4
@@ -100,103 +99,111 @@ const (
 // something still under way: three dots, which any terminal's font has.
 const ellipsis = "..."
 
-// pickerDelegate renders one row: the cursor glyph plus the label when selected,
-// an indented label otherwise — /command rows in the command color and
-// names (sessions, namespaces) in the plain name color, so the two read apart by
-// color as well as by the leading "/".
+// pickerDelegate is the list's row renderer in name only: the list keeps the
+// rows, the cursor and the pages, and the picker draws the rows itself (see
+// picker.listView), since a row that wraps takes more than the one line the
+// list gives each.
 type pickerDelegate struct{}
 
-func (pickerDelegate) Height() int                         { return 1 }
-func (pickerDelegate) Spacing() int                        { return 0 }
-func (pickerDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
+func (pickerDelegate) Height() int                                  { return 1 }
+func (pickerDelegate) Spacing() int                                 { return 0 }
+func (pickerDelegate) Update(tea.Msg, *list.Model) tea.Cmd          { return nil }
+func (pickerDelegate) Render(io.Writer, list.Model, int, list.Item) {}
 
-func (pickerDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
-	a, ok := item.(listAdapter)
-	if !ok {
-		return
+// minRowText is the fewest cells a row's label and desc are left beside its
+// hint: in a box narrower than that the hint follows them instead.
+const minRowText = 16
+
+// rowView draws one row of the list in w cells, as many lines as it takes:
+// the cursor glyph plus the label when selected, an indented label otherwise
+// — /command rows in the command color and names (sessions, namespaces) in
+// the plain name color, so the two read apart by color as well as by the
+// leading "/" — then its desc, and its hint flush against the right edge of
+// the first line. Nothing is cut: a label or a desc too long for the line
+// goes on under itself, clear of the cursor's column and of the hint's.
+func (it pickerItem) rowView(selected bool, w int) []string {
+	th := styles()
+
+	// The selected row gets the selection color; command rows are dimmed into
+	// the command color — unless they are all the list shows (see
+	// pickerItem.plain).
+	style := th.item
+
+	switch {
+	case selected:
+		style = th.sel
+	case it.isCmd && !it.plain:
+		style = th.cmd
 	}
 
-	th := styles()
-	selected := index == m.Index()
+	// The cursor's column: the glyph, drawn with the label, or as much room.
+	const lead = "  "
 
-	// The selected row gets the cursor glyph and the selection color; other rows
-	// are indented two cells (matching the glyph plus its trailing space) so labels
-	// stay aligned, with command rows dimmed into the command color — unless
-	// they are all the list shows (see pickerItem.plain).
-	var row string
+	// A shortcut hint has a column of its own. On the focused row it takes
+	// the selection color too, so the whole row highlights together;
+	// otherwise it stays an even dimmer grey (see theme.key), reading as
+	// secondary to the label.
+	textW := w - len(lead)
+	hint := it.marked(it.hint, -it.markAt-1, th.key, selected)
+
+	beside := it.hint != "" && textW-lipgloss.Width(it.hint)-1 >= minRowText
+	if beside {
+		textW -= lipgloss.Width(it.hint) + 1
+	}
+
+	spans := it.marked(it.label, it.markAt, style, selected)
 	if selected {
-		row = th.sel.Render(cursorGlyph + " " + a.label)
+		spans[0].text = cursorGlyph + " " + spans[0].text
 	} else {
-		style := th.item
-		if a.isCmd && !a.plain {
-			style = th.cmd
-		}
-
-		row = "  " + a.withMark(a.label, a.markAt, style)
+		spans = append([]span{{text: lead}}, spans...)
 	}
 
 	// The desc follows the label, dimmed like a secondary column on every row
-	// (selected or not), so the label stays what the eye lands on. It gets only
-	// the room left after the label and any hint. A path is cut from the left so
-	// it keeps its most specific end ("…/crustdata/crustdata"); a brief
-	// description is cut at its end, and drawn fainter than a path.
-	if a.desc != "" {
-		room := m.Width() - lipgloss.Width(row) - len(descGap)
-		if a.hint != "" {
-			room -= lipgloss.Width(a.hint) + 1
+	// (selected or not), so the label stays what the eye lands on: a path, or
+	// a brief description, which is drawn fainter. Labels that share a
+	// labelWidth are padded to it, so their descs line up — as far as half
+	// the line, which a longer label is let run past.
+	if it.desc != "" {
+		descStyle := th.desc
+		if it.brief {
+			descStyle = th.dim
 		}
 
-		pad := max(0, a.labelWidth-lipgloss.Width(a.label))
-		room -= pad
-
-		if room >= minDesc {
-			row += strings.Repeat(" ", pad) + descGap + a.renderDesc(room)
-		}
+		pad := max(0, min(it.labelWidth, textW/2)-lipgloss.Width(it.label))
+		spans = append(spans, span{text: strings.Repeat(" ", pad) + descGap}, span{text: it.desc, style: descStyle})
 	}
 
-	// A shortcut hint sits flush against the row's right edge. On the focused row
-	// it takes the selection color too, so the whole row highlights together;
-	// otherwise it stays an even dimmer grey (see theme.key), reading as secondary
-	// to the label. The list width matches the box's content width, so padding the
-	// row to it lands the hint on the right border.
-	if a.hint != "" {
-		hint := th.sel.Render(a.hint)
-		if !selected {
-			hint = a.withMark(a.hint, -a.markAt-1, th.key)
-		}
-
-		gap := max(1, m.Width()-lipgloss.Width(row)-lipgloss.Width(hint))
-		row += strings.Repeat(" ", gap) + hint
+	if it.hint != "" && !beside {
+		spans = append(append(spans, span{text: descGap}), hint...)
 	}
 
-	_, _ = io.WriteString(w, row)
+	lines, _ := wrapSpans(spans, len(lead)+textW, len(lead), true)
+
+	if beside {
+		gap := w - lipgloss.Width(lines[0]) - lipgloss.Width(it.hint)
+		lines[0] += strings.Repeat(" ", max(1, gap)) + renderSpans(hint)
+	}
+
+	return lines
 }
 
-// withMark draws text in style, the character at — the row's mark, when it
-// has one and at is within text — in the mark's own color. The focused row is
-// not drawn with it: that one is highlighted whole.
-func (it pickerItem) withMark(text string, at int, style lipgloss.Style) string {
+// marked is text as spans in style, the character at — the row's mark, when
+// it has one and at is within text — in the mark's own color. The focused row
+// is not drawn with it: that one is highlighted whole, in the selection color.
+func (it pickerItem) marked(text string, at int, style lipgloss.Style, selected bool) []span {
+	if selected {
+		return []span{{text: text, style: styles().sel}}
+	}
+
 	if it.mark == markNone || at < 0 || at >= len(text) {
-		return style.Render(text)
+		return []span{{text: text, style: style}}
 	}
 
-	return style.Render(text[:at]) + it.mark.render() + style.Render(text[at+1:])
-}
-
-// renderDesc draws the row's desc in room cells (see Render).
-func (it pickerItem) renderDesc(room int) string {
-	th := styles()
-	desc := it.desc
-
-	if it.brief {
-		return th.dim.Render(ansi.Truncate(desc, room, ellipsis))
+	return []span{
+		{text: text[:at], style: style},
+		{text: text[at : at+1], style: it.mark.style()},
+		{text: text[at+1:], style: style},
 	}
-
-	if over := lipgloss.Width(desc) - room; over > 0 {
-		desc = ansi.TruncateLeft(desc, over+len(ellipsis), ellipsis)
-	}
-
-	return th.desc.Render(desc)
 }
 
 // pickerAction is what a key press resolved to.
@@ -499,8 +506,47 @@ func (p picker) selected() (pickerItem, bool) {
 	return a.pickerItem, true
 }
 
-// inputView renders the query line; listView renders the list below it. They are
-// exposed separately so the menu can frame each in its own bordered section (the
+// listView renders the list below the query line, which the menu draws itself
+// (see Model.inputView), so it can frame each in its own bordered section (the
 // query box and the list box — see Model.box).
-func (p picker) inputView() string { return p.input.View() }
-func (p picker) listView() string  { return p.list.View() }
+//
+// It draws the rows of the list's current page (see pickerItem.rowView), each
+// on as many lines as it takes, in at most maxRows lines: when rows wrap and
+// the page takes more, the rows shown are those that end with the cursor's,
+// and what fits of the ones after it. A row longer than that by itself — the
+// one the cursor is on — shows its first lines.
+func (p picker) listView() string {
+	items := p.list.Items()
+	if len(items) == 0 {
+		return p.list.View() // the empty state: "No matches."
+	}
+
+	start, end := p.list.Paginator.GetSliceBounds(len(items))
+	sel := min(max(start, p.list.Index()), end-1) - start
+
+	views := make([][]string, end-start)
+	for i := range views {
+		if a, ok := items[start+i].(listAdapter); ok {
+			views[i] = a.rowView(i == sel, p.width)
+		}
+	}
+
+	// From the first row of the page that leaves room for the cursor's: the
+	// page's first, unless rows wrapped.
+	first, used := sel, len(views[sel])
+	for first > 0 && used+len(views[first-1]) <= maxRows {
+		first--
+		used += len(views[first])
+	}
+
+	var lines []string
+	for i := first; i < len(views) && len(lines)+len(views[i]) <= maxRows; i++ {
+		lines = append(lines, views[i]...)
+	}
+
+	if len(lines) == 0 {
+		lines = views[sel][:maxRows]
+	}
+
+	return strings.Join(lines, "\n")
+}

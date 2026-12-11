@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ysmood/tm/pkg/store"
 )
 
 // keyDown is the Down arrow: to the next row.
@@ -44,42 +43,47 @@ func (e *tmEnv) read(path string) string {
 	return string(data)
 }
 
-// copyMenu opens /copy on a menu that is up and picks the way: to the other
-// machine, or from it. What it waits for is the end of each prompt: the menu
-// redraws only the cells that changed, and every prompt starts with "Copy".
-func (tm *term) copyMenu(upload bool) {
+// thisMachine is what /copy calls this machine.
+const thisMachine = "here"
+
+// copyMenu opens /copy on a menu that is up and picks the way: from here to
+// the other machine, or from the other machine, by the name its namespace is
+// shown with. What it waits for is the end of each prompt: the menu redraws
+// only the cells that changed, and every prompt starts with "Copy".
+func (tm *term) copyMenu(from string) {
 	tm.Helper()
 
 	mark := tm.mark()
 	tm.write("/copy" + keyEnter)
 	tm.mustFrom(mark, "Copy:")
 
-	from := "here:"
-
-	if !upload {
-		from = store.HostName() + ":"
-
+	if from != thisMachine {
 		tm.send(keyDown)
 	}
 
 	mark = tm.mark()
 	tm.write(keyEnter)
-	tm.mustFrom(mark, from)
+	tm.mustFrom(mark, from+":")
 }
 
 // A file is copied to the machine of a connected namespace with /copy, and a
 // folder back from it: what to copy and where to are picked as a new
 // session's directory is, on either machine, and what came of it stays in the
 // scrollback. Something of the name there already is replaced only when asked.
+// The other machine goes by the name its namespace was given here, not its own.
 func TestCopyBetweenMachines(t *testing.T) {
+	const lab = "lab"
+
 	a, b, addr := sharedPair(t)
+
+	a.E(a.client().RenameNamespace(a.ns, lab))
 
 	_, err := b.client().Connect(addr)
 	b.E(err)
 
-	here, there, back := b.shortDir(), a.shortDir(), b.shortDir()
+	src, there, back := b.shortDir(), a.shortDir(), b.shortDir()
 
-	b.put(filepath.Join(here, "notes.txt"), "first")
+	b.put(filepath.Join(src, "notes.txt"), "first")
 	a.put(filepath.Join(there, "proj", "a"), "aaa")
 	a.put(filepath.Join(there, "proj", "sub", "b"), "bbb")
 	a.put(filepath.Join(there, "zzmark", "x"), "")
@@ -89,12 +93,12 @@ func TestCopyBetweenMachines(t *testing.T) {
 
 	upload := func(replace bool) {
 		tm.Helper()
-		tm.copyMenu(true)
+		tm.copyMenu(thisMachine)
 
 		mark := tm.mark()
-		tm.send(filepath.Join(here, "notes.txt"))
+		tm.send(filepath.Join(src, "notes.txt"))
 		tm.write(keyEnter)
-		tm.mustFrom(mark, "notes.txt to")
+		tm.mustFrom(mark, "notes.txt to "+lab+":")
 
 		// The other machine's directory is listed once it has answered.
 		mark = tm.mark()
@@ -106,26 +110,26 @@ func TestCopyBetweenMachines(t *testing.T) {
 		tm.write(keyEnter)
 
 		if replace {
-			tm.mustFromRemote(mark, "replace notes.txt")
+			tm.mustFromRemote(mark, "Replace notes.txt in")
 			tm.send(keyDown)
 			tm.write(keyEnter)
 		}
 
 		tm.mustFromRemote(mark, "tm copied")
-		tm.mustFrom(mark, "(1 file, 5 B)")
+		tm.mustFrom(mark, "(1 file, 5 B) to "+lab+":")
 		tm.mustFrom(mark, menuRow)
 	}
 
 	upload(false)
 	a.Eq(a.read(filepath.Join(there, "notes.txt")), "first")
 
-	b.put(filepath.Join(here, "notes.txt"), "again")
+	b.put(filepath.Join(src, "notes.txt"), "again")
 	upload(true)
 	a.Eq(a.read(filepath.Join(there, "notes.txt")), "again")
 
 	// A folder, from the other machine: its directories end in "/" where
 	// files are listed beside them.
-	tm.copyMenu(false)
+	tm.copyMenu(lab)
 
 	mark := tm.mark()
 	tm.write(filepath.Join(there, "proj"))
@@ -141,7 +145,7 @@ func TestCopyBetweenMachines(t *testing.T) {
 	mark = tm.mark()
 	tm.write(keyEnter)
 	tm.mustFromRemote(mark, "tm copied")
-	tm.mustFrom(mark, "(2 files, 6 B)")
+	tm.mustFrom(mark, "(2 files, 6 B) from "+lab+" to")
 	tm.mustFrom(mark, menuRow)
 
 	b.Eq(b.read(filepath.Join(back, "proj", "a")), "aaa")
@@ -176,7 +180,7 @@ func TestCopyStopped(t *testing.T) {
 
 	tm := b.start()
 	tm.must(menuRow)
-	tm.copyMenu(true)
+	tm.copyMenu(thisMachine)
 
 	mark := tm.mark()
 	tm.send(filepath.Join(here, "big"))
@@ -223,8 +227,12 @@ func TestCopyFromMenuOverSession(t *testing.T) {
 	_, err := b.client().Connect(addr)
 	b.E(err)
 
+	// A name longer than the terminal is wide: the lines that say it wrap,
+	// in the menu and in the scrollback, and nothing of it is cut.
+	name := strings.Repeat("long-", ptyCols/5) + "notes.txt"
+
 	here, there := b.shortDir(), a.shortDir()
-	b.put(filepath.Join(here, "notes.txt"), "first")
+	b.put(filepath.Join(here, name), "first")
 	a.put(filepath.Join(there, "zzmark", "x"), "")
 
 	b.spawn("loc")
@@ -232,12 +240,12 @@ func TestCopyFromMenuOverSession(t *testing.T) {
 	tm := b.attachRelay("loc")
 	tm.run("BEFORE")
 	tm.menu()
-	tm.copyMenu(true)
+	tm.copyMenu(thisMachine)
 
 	mark := tm.mark()
-	tm.send(filepath.Join(here, "notes.txt"))
+	tm.send(filepath.Join(here, name))
 	tm.write(keyEnter)
-	tm.mustFrom(mark, "notes.txt to")
+	tm.mustFrom(mark, "s.txt to")
 
 	mark = tm.mark()
 	tm.write(there + "/")
@@ -247,10 +255,11 @@ func TestCopyFromMenuOverSession(t *testing.T) {
 	mark = tm.mark()
 	tm.write(keyEnter)
 	tm.mustFromRemote(mark, "tm copied")
+	tm.mustFrom(mark, "(1 file, 5 B)")
 	tm.mustFrom(mark, sessionHint) // the menu is back, over the session
 	tm.quiet()
 
-	a.Eq(a.read(filepath.Join(there, "notes.txt")), "first")
+	a.Eq(a.read(filepath.Join(there, name)), "first")
 
 	// The notice is on the screen above the prompt, and the shell goes on.
 	// Esc is the menu's only once it is known not to start a key's sequence:
@@ -265,6 +274,9 @@ func TestCopyFromMenuOverSession(t *testing.T) {
 	tm.Desc("%s", screen).True(strings.Contains(screen, "tm copied"))
 	tm.Desc("%s", screen).True(strings.Index(screen, "BEFORE-42") < strings.Index(screen, "tm copied"))
 	tm.Desc("%s", screen).True(strings.Index(screen, "tm copied") < strings.Index(screen, "AFTER-42"))
+
+	// The whole of it, on the rows it wrapped to.
+	tm.Desc("%s", screen).Has(strings.ReplaceAll(screen, "\n", ""), "[tm copied "+name+" (1 file, 5 B) to ")
 
 	tm.detach()
 	tm.waitExit()

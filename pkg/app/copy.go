@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
 	"github.com/ysmood/tm/pkg/attach"
 	"github.com/ysmood/tm/pkg/client"
@@ -47,7 +46,7 @@ func copyItem(api client.API, plan tui.Copy, over string) {
 	line.end(notice)
 
 	if guard.active {
-		guard.restorePrompt([]string{line.fit(notice)})
+		guard.restorePrompt(line.wrap(notice))
 	} else {
 		_, _ = os.Stdout.WriteString("\r\n")
 	}
@@ -164,14 +163,14 @@ func copyNotice(plan tui.Copy, stat proto.CopyStat, err error) string {
 			reason = "stopped"
 		case strings.Contains(reason, "unknown stream kind"):
 			// The other machine's tm is from before /copy.
-			reason = "the tm on " + plan.Host + " is too old to copy with: upgrade it"
+			reason = "the tm on " + plan.Label + " is too old to copy with: upgrade it"
 		}
 
 		return attach.CopyFailedNotice(plan.Name, reason)
 	}
 
-	// How much comes first: the line is cut to the terminal's width, and a
-	// long path or machine name must not cost it.
+	// How much comes first: it is what a glance at the line is for, before a
+	// long path or machine name.
 	noun := " files, "
 	if stat.Files == 1 {
 		noun = " file, "
@@ -180,9 +179,9 @@ func copyNotice(plan tui.Copy, stat proto.CopyStat, err error) string {
 	detail := "(" + strconv.Itoa(stat.Files) + noun + tui.HumanBytes(stat.Bytes) + ") "
 
 	if plan.Upload {
-		detail += "to " + plan.Host + ":" + plan.Dir
+		detail += "to " + plan.Label + ":" + plan.Dir
 	} else {
-		detail += "from " + plan.Host + " to " + plan.Dir
+		detail += "from " + plan.Label + " to " + plan.Dir
 	}
 
 	if len(stat.Skipped) > 0 {
@@ -197,13 +196,16 @@ func copyNotice(plan tui.Copy, stat proto.CopyStat, err error) string {
 }
 
 // copyLine is the terminal line a copy draws itself on: how far it is while
-// it runs, redrawn in place, and then what came of it.
+// it runs, redrawn in place, and then what came of it. A line longer than the
+// terminal is wide — a long name, or a long path — wraps to the rows below.
 type copyLine struct {
 	name  string
 	width int
 
 	mu   sync.Mutex
 	last time.Time
+	// rows is how many rows the line took when it was last drawn.
+	rows int
 }
 
 // progressEvery is how often a copy under way redraws its line.
@@ -230,15 +232,31 @@ func (l *copyLine) progress(total int64) func(done int64) {
 	}
 }
 
-// fit cuts text to one row of the terminal: the line is redrawn in place, and
-// moving it above a prompt counts rows, so it must never wrap.
-func (l *copyLine) fit(text string) string {
-	return ansi.Truncate(text, max(1, l.width-1), "...")
+// wrap breaks text into the rows it takes on the terminal. The line is
+// redrawn in place, and moving it above a prompt counts rows, so the rows are
+// broken here, a cell short of the width, rather than left to the terminal,
+// whose own wrapping can't be counted on.
+func (l *copyLine) wrap(text string) []string {
+	return tui.WrapLine(text, l.width-1)
 }
 
-// draw redraws the line as text.
+// draw redraws the line as text, from the first of the rows it took last
+// time.
 func (l *copyLine) draw(text string) {
-	_, _ = os.Stdout.WriteString("\r\x1b[K" + l.fit(text))
+	var b strings.Builder
+
+	b.WriteString("\r")
+
+	if l.rows > 1 {
+		b.WriteString("\x1b[" + strconv.Itoa(l.rows-1) + "A")
+	}
+
+	rows := l.wrap(text)
+	l.rows = len(rows)
+
+	b.WriteString("\x1b[J" + strings.Join(rows, "\r\n"))
+
+	_, _ = os.Stdout.WriteString(b.String())
 }
 
 // end leaves the line as notice, for good.

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ysmood/tm/pkg/proto"
 	"golang.org/x/term"
@@ -292,16 +293,17 @@ func (k remoteMark) glyph() string {
 	return ""
 }
 
-// render is the mark in its color.
-func (k remoteMark) render() string {
-	th := styles()
-
+// style is the mark's color.
+func (k remoteMark) style() lipgloss.Style {
 	if k == markOnline {
-		return th.online.Render(k.glyph())
+		return styles().online
 	}
 
-	return th.dim.Render(k.glyph())
+	return styles().dim
 }
+
+// render is the mark in its color.
+func (k remoteMark) render() string { return k.style().Render(k.glyph()) }
 
 // nsHint is what a namespace's row in the choosers says about it: the host a
 // remote one lives on, after its mark (see remoteMark), or that a local one

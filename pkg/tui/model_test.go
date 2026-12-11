@@ -1315,20 +1315,43 @@ func TestModelWithCurrentSessionAdoptsNamespace(t *testing.T) {
 }
 
 // A long namespace name — the default one is named after the host, and hosts
-// can be named so — is cut short in the header, so the status still shows.
-func TestModelHeaderKeepsStatusWithLongName(t *testing.T) {
+// can be named so — is not cut in the header, and neither is the status: what
+// the box's top border has no room for goes under it, wrapped.
+func TestModelHeaderWrapsWhatIsLong(t *testing.T) {
 	g := got.T(t)
 	st := newStore(g, t)
 
 	long := strings.Repeat("sjc20-bb712-f0936750", 3)
 	g.E(st.SaveNamespace(store.Namespace{ID: "long", Name: long}))
 
-	m := send(New(newAPI(st)).WithNamespace("long").WithStatus("connected to far"),
-		tea.WindowSizeMsg{Width: 80, Height: 24})
+	m := New(newAPI(st)).WithNamespace("long").WithStatus("connected to far")
 
-	v := ansi.Strip(m.View().Content)
-	g.Has(v, "connected to far")
-	g.False(strings.Contains(v, long))
+	lines := func(width int) []string {
+		g.Helper()
+
+		out := strings.Split(ansi.Strip(send(m, tea.WindowSizeMsg{Width: width, Height: 24}).View().Content), "\n")
+		for _, l := range out {
+			g.Eq(ansi.StringWidth(l), width)
+		}
+
+		return out
+	}
+
+	// All of it in the border.
+	v := lines(120)
+	g.Has(v[0], "namespace: "+long+" | connected to far")
+
+	// The status has no room beside the name: it is a section of its own.
+	v = lines(80)
+	g.Has(v[0], "namespace: "+long)
+	g.Eq(strings.TrimRight(v[1], " |"), "| connected to far")
+	g.Has(v[2], "+---")
+
+	// Neither has the name: the border is plain, and all of it is inside.
+	v = lines(50)
+	g.Eq(v[0], "+"+strings.Repeat("-", 48)+"+")
+	g.Eq(strings.TrimSuffix(v[1], " |")+strings.TrimSuffix(strings.TrimPrefix(v[2], "| "), " |"),
+		"| namespace: "+long+" | connected to far  ")
 }
 
 // A remote namespace is marked before its name in the header, without its
