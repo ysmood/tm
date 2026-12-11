@@ -11,6 +11,13 @@ import (
 	"github.com/ysmood/got"
 )
 
+// The systemctl calls these tests expect more than once: after a unit file
+// changed, and to have the unit start at login.
+const (
+	daemonReload = "systemctl --user daemon-reload"
+	enableUnit   = "systemctl --user enable tm.service"
+)
+
 // Installing writes the unit, enables and starts it; installing it unchanged
 // again only makes sure it runs, and a changed unit is restarted.
 func TestInstallSystemd(t *testing.T) {
@@ -30,8 +37,8 @@ func TestInstallSystemd(t *testing.T) {
 
 	g.E(s.Install())
 	g.Eq(f.calls, []string{
-		"systemctl --user daemon-reload",
-		"systemctl --user enable tm.service",
+		daemonReload,
+		enableUnit,
 		"systemctl --user restart tm.service",
 	})
 
@@ -46,13 +53,13 @@ func TestInstallSystemd(t *testing.T) {
 	f.calls = nil
 
 	g.E(s.Install())
-	g.Eq(f.calls, []string{"systemctl --user enable tm.service", "systemctl --user start tm.service"})
+	g.Eq(f.calls, []string{enableUnit, "systemctl --user start tm.service"})
 
 	f.calls = nil
 	removed, err := s.Uninstall()
 	g.E(err)
 	g.True(removed)
-	g.Eq(f.calls, []string{"systemctl --user disable --now tm.service", "systemctl --user daemon-reload"})
+	g.Eq(f.calls, []string{"systemctl --user disable --now tm.service", daemonReload})
 
 	_, err = os.Stat(s.Where())
 	g.True(os.IsNotExist(err))
@@ -160,8 +167,8 @@ func TestStartSystemdMoved(t *testing.T) {
 
 	g.E(s.Start())
 	g.Eq(f.calls, []string{
-		"systemctl --user daemon-reload",
-		"systemctl --user enable tm.service",
+		daemonReload,
+		enableUnit,
 		"systemctl --user restart tm.service",
 	})
 

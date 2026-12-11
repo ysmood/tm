@@ -13,12 +13,20 @@ import (
 // it everything tm wrote to a PTY (see term.screen) and then read the resulting
 // screen, which is the only way to tell "drawn below the prompt" from "drew over
 // it" — both are the same bytes until a terminal interprets them.
+//
+// It models every way of moving the cursor and of erasing that Bubble Tea's
+// renderer may pick, not only those it picks for the TERM the tests happen to
+// run under: which ones it uses depends on what TERM says the terminal can do
+// — relative moves (CUF, CUB) with none set, as in CI, absolute ones for an
+// xterm — and a move this model ignored would draw what follows it in the
+// wrong place.
 type vt struct {
 	rows, cols     int
 	cur            [][]rune
 	scroll         []string
 	cr, cc         int
-	savedR, savedC int // DECSC/DECRC saved cursor (ESC 7 / ESC 8)
+	savedR, savedC int  // DECSC/DECRC saved cursor (ESC 7 / ESC 8)
+	last           rune // the character drawn last, which REP repeats
 }
 
 func newVT(rows, cols int) *vt {
@@ -112,6 +120,36 @@ func (v *vt) put(ch rune) {
 
 	v.cur[v.cr][v.cc] = ch
 	v.cc++
+	v.last = ch
+}
+
+// col moves the cursor to column c of its row, kept on the screen.
+func (v *vt) col(c int) { v.cc = min(max(0, c), v.cols-1) }
+
+// row moves the cursor to row r, kept on the screen.
+func (v *vt) row(r int) { v.cr = min(max(0, r), v.rows-1) }
+
+// eraseLine blanks the cells from column from up to, not including, column to
+// of the cursor's row.
+func (v *vt) eraseLine(from, to int) {
+	for j := max(0, from); j < min(to, v.cols); j++ {
+		v.cur[v.cr][j] = ' '
+	}
+}
+
+// shiftLine is DCH (n > 0: delete n cells at the cursor, pulling the rest of
+// the row left) and ICH (n < 0: insert -n blank cells there, pushing it right).
+func (v *vt) shiftLine(n int) {
+	row := v.cur[v.cr]
+	rest := string(row[min(v.cc, v.cols):])
+
+	v.eraseLine(v.cc, v.cols)
+
+	if n > 0 {
+		copy(row[v.cc:], []rune(rest)[min(n, len([]rune(rest))):])
+	} else if v.cc-n < v.cols {
+		copy(row[v.cc-n:], []rune(rest))
+	}
 }
 
 func (v *vt) feed(p []byte) {
@@ -140,6 +178,10 @@ func (v *vt) feed(p []byte) {
 			if v.cc > 0 {
 				v.cc--
 			}
+
+			i++
+		case b == '\t': // HT: to the next tab stop, every eight columns
+			v.col(v.cc/8*8 + 8)
 
 			i++
 		case b < 0x20:
@@ -205,13 +247,38 @@ func (v *vt) apply(params string, final byte) {
 
 	switch final {
 	case 'A':
-		v.cr = max(0, v.cr-n(0, 1))
+		v.row(v.cr - n(0, 1))
 	case 'B':
-		v.cr = min(v.rows-1, v.cr+n(0, 1))
+		v.row(v.cr + n(0, 1))
+	case 'C': // CUF: cursor forward
+		v.col(v.cc + n(0, 1))
+	case 'D': // CUB: cursor back
+		v.col(v.cc - n(0, 1))
+	case 'E': // CNL: down, to the first column
+		v.row(v.cr + n(0, 1))
+		v.cc = 0
+	case 'F': // CPL: up, to the first column
+		v.row(v.cr - n(0, 1))
+		v.cc = 0
+	case 'G', '`': // CHA, HPA: to a column
+		v.col(n(0, 1) - 1)
+	case 'd': // VPA: to a row
+		v.row(n(0, 1) - 1)
 	case 'H', 'f':
-		v.cr, v.cc = max(0, n(0, 1)-1), max(0, n(1, 1)-1)
+		v.row(n(0, 1) - 1)
+		v.col(n(1, 1) - 1)
 	case 'J':
 		v.eraseDisplay(n(0, 0))
+	case 'X': // ECH: blank cells from the cursor, which stays
+		v.eraseLine(v.cc, v.cc+n(0, 1))
+	case 'P': // DCH
+		v.shiftLine(n(0, 1))
+	case '@': // ICH
+		v.shiftLine(-n(0, 1))
+	case 'b': // REP: the character drawn last, again
+		for range n(0, 1) {
+			v.put(v.last)
+		}
 	case 'L':
 		// IL and DL move the cursor to the first column on VT/xterm-family
 		// terminals (unlike RI, which keeps it — see reverseIndex). Modeled so a
@@ -222,8 +289,13 @@ func (v *vt) apply(params string, final byte) {
 		v.deleteLines(n(0, 1))
 		v.cc = 0
 	case 'K':
-		for j := v.cc; j < v.cols; j++ {
-			v.cur[v.cr][j] = ' '
+		switch n(0, 0) {
+		case 1: // up to and including the cursor
+			v.eraseLine(0, v.cc+1)
+		case 2: // the whole row
+			v.eraseLine(0, v.cols)
+		default: // from the cursor on
+			v.eraseLine(v.cc, v.cols)
 		}
 	case 'r':
 		// DECSTBM (set scroll region) homes the cursor to the top margin as a side
@@ -236,11 +308,17 @@ func (v *vt) apply(params string, final byte) {
 func (v *vt) eraseDisplay(mode int) {
 	switch mode {
 	case 0: // cursor to end of screen
-		for j := v.cc; j < v.cols; j++ {
-			v.cur[v.cr][j] = ' '
-		}
+		v.eraseLine(v.cc, v.cols)
 
 		for r := v.cr + 1; r < v.rows; r++ {
+			for j := range v.cur[r] {
+				v.cur[r][j] = ' '
+			}
+		}
+	case 1: // start of screen to the cursor
+		v.eraseLine(0, v.cc+1)
+
+		for r := range v.cr {
 			for j := range v.cur[r] {
 				v.cur[r][j] = ' '
 			}
