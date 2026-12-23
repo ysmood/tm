@@ -642,7 +642,7 @@ shell, when it started and when the server last restarted it, and what it holds 
 ## Upgrading
 
 `/self-upgrade` installs the latest release from the
-[releases page](https://github.com/ysmood/tm/releases) in place of the `tm` you run — the file a
+[releases page](https://github.com/ysmood-org/tm/releases) in place of the `tm` you run — the file a
 symlink to it names — once its download matches the release's checksums and the new binary runs.
 Then it restarts the server from it and reopens the menu, now the new version's, which prints
 `[tm upgraded to v...]`. The sessions keep running, and every attached `tm` reconnects to its
